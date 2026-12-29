@@ -161,6 +161,33 @@ Tests (headless Chrome from `~/.patchright-browser/google-chrome`, or
 fixture widget; `AI_BROWSER_LIVE_TESTS=1` adds the real widget with
 Cloudflare's test site keys.
 
+## Model calls of a box's goal
+
+A box holds no Claude credential, so the bb server runs its goals' model calls.
+The browser process on the box is the only part that keeps running while bb
+restarts or the plugin updates, so everything a goal waits for is held there:
+
+- `daemon/held-calls.js` keeps each model call until it is answered, its caller
+  gives up (at the goal's budget), or the goal ends.
+- The bb server (`box-goals.ts`) collects a call with `POST /modelCalls`, naming
+  the calls it is already running, and answers it with `POST /modelAnswer`. The
+  request waits up to 20 seconds in the browser process for a call to come. A
+  server that restarted is running none, so it gets every open call again. A
+  second answer to a call is ignored.
+- The server names a goal and records it in the plugin's storage before it
+  starts it, goes on with every recorded goal when the plugin loads, and
+  forgets a goal once the box says it has ended or doesn't know it. A box it
+  can't reach is tried again when its machine reconnects, and otherwise after 1
+  to 30 seconds, until 15 minutes after the goal's budget.
+
+The time one answer may take (90 seconds for a step) counts from the moment
+Claude Code starts on the bb server, not while the call waits.
+
+A browser process from before this stays on a box while a tab is open there.
+`/createTab` tells the server which kind it is. The older one asks for its
+model calls through `hostproxy.ts` in the plugin's host worker, with a token
+per goal, and its goals end when bb restarts.
+
 ## Proxies and egress
 
 - The `ai_browser_goal` spec also accepts an optional `proxy` server URL. When supplied for a new tab, the daemon starts or reuses one isolated Chrome process for that proxy, with a persistent profile under `~/.patchright-browser/proxy-*`, a process-level proxy, WebRTC egress isolation, and a timezone aligned with the proxy's public IP. Tabs without `proxy` retain the default Chrome process. For example, use `{ "newTab": true, "proxy": "socks5://127.0.0.1:1110" }` to open a fresh tab through a local SOCKS5 proxy.

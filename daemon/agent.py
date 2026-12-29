@@ -1065,9 +1065,13 @@ class GoalModel(ChatAnthropic):
     request goes out from this process. A reply that does not match the schema can still hold a
     complete action list written as text (Claude's XML-ish rendering of a tool call), which the
     methods below recover (ai-browser.GOAL.7).
+
+    ``wait_seconds`` is the goal's budget: on a box a call waits out a bb restart (ai-browser.FIX.4-1). The
+    time the model gets for one answer is limited where it runs (goal.js STEP_ANSWER_MS).
     """
 
     post = None
+    wait_seconds = None
 
     async def ainvoke(self, messages, output_format=None, **kwargs):
         system, content = [], []
@@ -1096,7 +1100,7 @@ class GoalModel(ChatAnthropic):
             schema["required"] = [name for name, field in output_format.model_fields.items() if field.is_required()]
         request = {"system": "\n\n".join(system), "content": content, "schema": schema}
         try:
-            reply = await asyncio.to_thread(self.post, "/goalModel", {"request": request}, 200)
+            reply = await asyncio.to_thread(self.post, "/goalModel", {"request": request}, self.wait_seconds)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf8", "replace")
             try:
@@ -1334,6 +1338,7 @@ class Runner:
         self.daemon = job["daemon"]
         self.llm = GoalModel(model=job["model"])
         self.llm.post = self.post_daemon
+        self.llm.wait_seconds = self.spec["maxSeconds"]
         self.steps = []
         self.submit_count = 0
         self.submit_limit_reached = False
@@ -1620,6 +1625,10 @@ class Runner:
             "directly_open_url": False,
             "use_judge": False,
             "max_failures": 4,
+            # A model call may wait for bb as long as the goal has time (GoalModel.wait_seconds); browser-use's
+            # own limits (90 s a call, 180 s a step) would drop it and ask again.
+            "llm_timeout": spec["maxSeconds"],
+            "step_timeout": max(180, spec["maxSeconds"]),
         }
         if spec.get("files"):
             agent_kwargs["available_file_paths"] = spec["files"]

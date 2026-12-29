@@ -56,7 +56,7 @@ components:
     requirements:
       1: "A passkey (`bb bitwarden request-passkey`), a live TOTP seed (`bb bitwarden request ... --type login`) or a vault secret (VAULT) is armed only in a tab of the bb server's browser, never on a box, whose agent can reach its own Chrome directly. A thread on a box opens such a tab with `--where=server` (`where: \"server\"`), signs in there and keeps working in that tab; arming a box tab is refused with a reason naming `--where=server`"
       2: "A goal with `proxy: \"egress\"` (the Tailscale exit node) runs in a bb server tab"
-      3: "The model calls of a box's goal run on the bb server (MODEL.1), asked for with a token the server issues for that goal alone and revokes when it ends. A box holds no Claude credential"
+      3: "The model calls of a box's goal run on the bb server (MODEL.1). Each waits in the box's browser process until the bb server collects and answers it, and only its first answer counts. A goal that ended or was cancelled gets no more model calls, and its running one stops. A box holds no Claude credential"
       4: "`bb ai-browser read`, `events`, `status` and `tabs` take `--where=server` as `goal` does, so a thread on a box reads and lists its bb server tabs. Every option that takes a value accepts `--option=value` and `--option value`"
   VAULT:
     name: Vault secrets a tab holds for its goals
@@ -83,4 +83,6 @@ components:
       2: "When a goal fails on the AI Browser, the agent does not work around it or hand the task to a person. It spawns a subagent that reproduces the failure on its own machine, fixes it in this repository with a test that fails before the fix, merges it to main through a pull request and reports the merge; the agent then retries the goal. A fix that is uncommitted, only in a local copy, or only on one machine does not count"
       3: "The plugin's skill (skills/ai-browser/SKILL.md) and the instructions the plugin gives every thread state FIX.2, with this repository's URL and the log command of FIX.1"
       4: "The bb server runs the plugin installed from this repository's main branch, never from a working copy. A merge to main updates the installed plugin on the bb server within 10 minutes, started by the merge's push event, not by polling, and every box runs the new version from its next goal. An update never stops a running goal: a daemon moves to the new version once it has no running goal"
+      4-1: "A goal on a box outlives a bb restart, a plugin update and a plugin reload at any moment. Its model call waits as long as the goal has time left, the bb server goes on with every unfinished goal when it is back, and `bb ai-browser result` then returns the goal's result. Only the command or tool call that waited for the goal ends with bb"
+      4-2: "A box's browser process and the bb server work together when one is from before an update and the other from after it"
       5: "An agent on a box can push branches to this repository and open and merge pull requests on it, also through a credential proxy. main takes changes only through a pull request"

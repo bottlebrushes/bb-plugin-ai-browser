@@ -76,7 +76,8 @@ test("ai-browser.GOAL.7 a reply that never met the schema still reaches the call
   const failed = fakeClaude("failed", { reply: '() => [{ type: "result", subtype: "success", is_error: true, result: "API Error: usage limit" }]' });
   await assert.rejects(runClaude(route, request, undefined, failed), /usage limit/);
   const dead = fakeClaude("dead", { reply: "() => process.exit(3)" });
-  await assert.rejects(checkSealed(dead).then(() => runClaude(route, request, undefined, dead)), /exited with code 3/);
+  await assert.rejects(checkSealed(dead).then(() => runClaude(route, request, undefined, dead)),
+    (error) => /exited with code 3/.test(error.message) && !error.interrupted);
 });
 
 test("ai-browser.GOAL.1 cancelling a goal stops its model call at once", async () => {

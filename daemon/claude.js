@@ -2,8 +2,8 @@
 // Claude Code program (`claude -p`) on the bb server, routed by bb's Account
 // Pooler to the account set up in bb. Nothing here speaks to Anthropic itself.
 //
-// A request is { model, system, content, schema }: Messages API content blocks
-// in, one value of the JSON schema out.
+// A request is { model, system, content, schema, timeoutMs? }: Messages API
+// content blocks in, one value of the JSON schema out.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -75,7 +75,7 @@ export function strictSchema(schema) {
  * against the schema (it would spend one more model turn before its `result` event), else with the `result`
  * event and the last output it tried.
  */
-function run(bin, route, { model, system, content, schema }, signal) {
+function run(bin, route, { model, system, content, schema, timeoutMs = CALL_TIMEOUT_MS }, signal) {
   return new Promise((resolve, reject) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ai-browser-claude-"));
     const child = spawn(bin, [
@@ -100,7 +100,7 @@ function run(bin, route, { model, system, content, schema }, signal) {
       else resolve({ result, attempted, usage });
     };
     const onAbort = () => finish(new Error(`model call stopped: ${signal.reason?.message ?? signal.reason ?? "cancelled"}`));
-    const timer = setTimeout(() => finish(new Error(`Claude Code did not answer within ${CALL_TIMEOUT_MS / 1000} s`)), CALL_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(new Error(`Claude Code did not answer within ${timeoutMs / 1000} s`)), timeoutMs);
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -126,7 +126,11 @@ function run(bin, route, { model, system, content, schema }, signal) {
     child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-STDERR_KEPT); });
     child.stdin.on("error", () => {});
     child.on("error", (error) => finish(new Error(`Claude Code did not start: ${error.message}`)));
-    child.on("close", (code) => finish(new Error(`Claude Code exited with code ${code} before it answered: ${stderr.trim()}`)));
+    // `interrupted`: something stopped Claude Code with SIGTERM, as a stopping bb server does to its processes.
+    child.on("close", (code, killedBy) => finish(Object.assign(
+      new Error(`Claude Code exited with ${killedBy ? `signal ${killedBy}` : `code ${code}`} before it answered: ${stderr.trim()}`),
+      { interrupted: killedBy === "SIGTERM" || code === 143 },
+    )));
     child.stdin.end(`${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`);
     if (signal?.aborted) onAbort();
   });
@@ -190,11 +194,13 @@ export async function runClaude(route, request, signal, bin = findClaude()) {
 }
 
 /**
- * A goal's model call. On the bb server `claude` is the pooler's route; on a box it is the goal's own token
- * at the box's loopback proxy, and the bb server runs the call (ai-browser.SERVER.3).
+ * A goal's model call. On the bb server `claude` is the pooler's route; on a box the bb server runs the call
+ * (ai-browser.SERVER.3), which waits in this process until then (held-calls.js).
  */
 export async function ask(claude, request, signal) {
+  if (claude.held) return claude.held.ask(request, signal);
   if (!claude.goalToken) return runClaude(claude, request, signal);
+  // TRA-5192: a bb server older than held calls; removed once none can run.
   const res = await fetch(`${claude.baseUrl}/ask`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${claude.goalToken}` },

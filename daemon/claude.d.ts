@@ -3,6 +3,7 @@ export interface ModelRequest {
   system: string;
   content: unknown[];
   schema?: unknown;
+  timeoutMs?: number;
 }
 export interface ModelReply {
   output: unknown;
