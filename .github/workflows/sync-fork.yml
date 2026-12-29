@@ -1,15 +1,18 @@
-# Each push to the default branch updates the fork named in FORK_REPOSITORY (owner/name). The deploy key can
-# write to that fork only. Never forced: a fork with a change of its own fails here.
+# Each push to the default branch updates this plugin's fork in traxy-ai. The job proves which repository it runs
+# for with its GitHub OIDC token and gets a one-hour token that can write that fork's contents only; nothing is
+# stored here. Off until FORK_BROKER_URL is set. Never forced: a fork with a change of its own fails here, and so
+# does a push that changes a workflow file, which an owner syncs once with `gh repo sync`.
 name: sync fork
 on:
   push:
-    branches: [main, master]
+    branches: [main]
 permissions:
   contents: read
+  id-token: write
 concurrency: sync-fork
 jobs:
   sync:
-    if: vars.FORK_REPOSITORY != ''
+    if: vars.FORK_BROKER_URL != '' && !github.event.repository.fork
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -19,12 +22,17 @@ jobs:
           persist-credentials: false
       - name: Push to the fork
         env:
-          FORK: ${{ vars.FORK_REPOSITORY }}
-          KEY: ${{ secrets.FORK_DEPLOY_KEY }}
-          BRANCH: ${{ github.event.repository.default_branch }}
+          BROKER: ${{ vars.FORK_BROKER_URL }}
+          FORK: https://github.com/traxy-ai/${{ github.event.repository.name }}.git
         run: |
-          install -m 700 -d ~/.ssh
-          (umask 077; printf '%s\n' "$KEY" > ~/.ssh/fork)
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/fork -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
-          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
-          git push "git@github.com:${FORK}.git" "HEAD:refs/heads/${BRANCH}"
+          set -euo pipefail
+          oidc=$(curl -sSf --retry 3 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --get --data-urlencode "audience=$BROKER" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
+          answer=$(curl -sS --max-time 30 -X POST -H "Authorization: Bearer $oidc" -H 'content-type: application/json' \
+            --data '{"purpose":"fork-sync-ai-browser"}' "$BROKER/v1/github-tokens")
+          export TOKEN=$(jq -r '.token // empty' <<<"$answer")
+          [[ -n $TOKEN ]] || { echo "::error::the credential broker refused: $(jq -r '.error // "no answer"' <<<"$answer")"; exit 1; }
+          echo "::add-mask::$TOKEN"
+          trap 'curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $TOKEN" https://api.github.com/installation/token' EXIT
+          git -c credential.helper='!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' \
+            push "$FORK" "HEAD:refs/heads/main"

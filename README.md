@@ -72,8 +72,8 @@ and [`docs/internals.md`](docs/internals.md) explains how it works inside.
 `main` changes only through pull requests. `scripts/check-public.sh` refuses
 secrets, personal data and private addresses. Commit with your GitHub no-reply
 address, and turn on "Keep my email addresses private" in your GitHub settings,
-which merge commits follow. Each push to `main` also updates
-the fork named in the `FORK_REPOSITORY` variable.
+which merge commits follow. `.github/workflows/sync-fork.yml`
+keeps the traxy-ai fork at this repository's `main`.
 
 ## Licence
 
