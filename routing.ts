@@ -43,9 +43,10 @@ export async function resolveTarget(
 }
 
 // ai-browser.SERVER.1: what a box agent may not do in its own tab.
-export function serverOnlyRefusal(operation: "passkey" | "totp", target: BrowserTarget): string | null {
+export function serverOnlyRefusal(operation: "passkey" | "totp" | "secrets", target: BrowserTarget): string | null {
   if (target.kind !== "box") return null;
-  return `${operation === "passkey" ? "A passkey" : "A live TOTP code"} is armed only in a bb server tab, never on a box: open one with \`bb ai-browser goal --where=server ...\`, sign in there and keep working in that tab`;
+  const what = operation === "passkey" ? "A passkey" : operation === "totp" ? "A live TOTP code" : "A vault secret (a card, a password)";
+  return `${what} is armed only in a bb server tab, never on a box: open one with \`bb ai-browser goal --where=server ...\`, sign in there and keep working in that tab`;
 }
 
 // ai-browser.GOAL.1: the periodic owner check may stop a thread's goals only

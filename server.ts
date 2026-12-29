@@ -14,7 +14,7 @@ import { ownerGoneReason, resolveTarget, serverOnlyRefusal, SERVER_TAB_SUFFIX, t
 import { readSpecFile, type SpecFileSdk } from "./spec-file.ts";
 
 // The daemon files this plugin runs, on the bb server and on each box.
-const DAEMON_FILES = ["server.js", "lifecycle.js", "process-guard.js", "goal.js", "captcha.js", "claude.js", "passkey.js", "totp.js", "egress.js", "agent.py", "agent-requirements.txt", "package.json"];
+const DAEMON_FILES = ["server.js", "lifecycle.js", "process-guard.js", "goal.js", "captcha.js", "claude.js", "passkey.js", "totp.js", "secrets.js", "egress.js", "agent.py", "agent-requirements.txt", "package.json"];
 
 const PATCHRIGHT_PORT = Number(process.env.PATCHRIGHT_PORT || 39482);
 const primaryUrl = `http://127.0.0.1:${PATCHRIGHT_PORT}`;
@@ -73,6 +73,7 @@ interface DaemonResponse {
   sessionCount?: number;
   passkey?: { state: string; rpId: string; userName: string; expiresAt?: string; note?: string };
   totp?: { state: string; expiresAt?: string; period?: number; digits?: number };
+  secrets?: { state: string; names?: string[]; expiresAt?: string; secrets?: Array<{ name: string; expiresAt: string }>; at?: string } | null;
   filled?: boolean;
   fields?: number;
   reason?: string;
@@ -110,7 +111,7 @@ const goalSpecShape = {
   failureCriteria: z.string().optional().describe("A condition that means the goal cannot succeed (e.g. 'the date is sold out'); the agent stops with status failed"),
   constraints: z.array(z.string()).optional().describe("Rules the agent must follow (e.g. 'pick the cheapest fare', 'do not create an account')"),
   inputs: z.record(z.string(), z.string()).optional().describe("Named values the agent types or selects verbatim (e.g. { email: 'a@b.c', city: 'Paris' })"),
-  secrets: z.record(z.string(), z.string()).optional().describe("Named values for password, card, CVV, or one-time-code fields. The models see only the names; values are typed into the page and redacted from the result"),
+  secrets: z.record(z.string(), z.string()).optional().describe("Named values for password, card, CVV, or one-time-code fields. The models see only the names; values are typed into the page and redacted from the result. \"@vault\" types the value the tab holds from `bb bitwarden request` (e.g. card_number, card_code); the goal fails if the tab no longer holds it"),
   allowedDomains: z.array(z.string()).optional().describe("Hosts the agent may visit (subdomains included); navigation elsewhere is refused"),
   extract: z.object({
     instruction: z.string().min(1).describe("What to extract from the final page"),
@@ -440,6 +441,12 @@ export const rpcContract = defineRpcContract({
       threadId: z.string().optional(),
       sessionCount: z.number().optional(),
       totp: z.object({ state: z.string(), expiresAt: z.string().optional(), period: z.number().optional(), digits: z.number().optional() }).nullable().optional(),
+      // Names and expiry of the tab's vault secrets, never their values.
+      secrets: z.object({
+        state: z.string(),
+        secrets: z.array(z.object({ name: z.string(), expiresAt: z.string() })).optional(),
+        at: z.string().optional(),
+      }).nullable().optional(),
     }),
   },
   setViewport: {
@@ -520,6 +527,21 @@ export const rpcContract = defineRpcContract({
     output: z.object({
       tabId: z.string(),
       totp: z.object({ state: z.literal("armed"), expiresAt: z.string(), period: z.number(), digits: z.number() }),
+    }),
+  },
+  // ai-browser.VAULT.1: called by the Bitwarden broker after the owner approved
+  // an item: a card's number and code, a login's password, hidden fields go to
+  // the tab's in-memory slot. Returns only the names armed and their expiry.
+  armSecrets: {
+    input: z.object({
+      threadId: z.string().min(1),
+      tabId: z.string().optional(),
+      secrets: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), z.string().min(1).max(4096)),
+      ttlSeconds: z.number().int().min(30).max(1800).optional(),
+    }).strict(),
+    output: z.object({
+      tabId: z.string(),
+      secrets: z.object({ state: z.literal("armed"), names: z.array(z.string()), expiresAt: z.string() }),
     }),
   },
   // Called by the Bitwarden broker (`request-totp --tab-id`): types a code it
@@ -732,9 +754,9 @@ export default async function plugin(bb: BbPluginApi) {
     return statusRes.tabId || openSideTab(threadId);
   }
 
-  // ai-browser.SERVER.1: passkeys and live TOTP seeds are armed only in a bb
-  // server tab. A box thread's own tabs are refused, naming --where=server.
-  async function serverTabToArm(operation: "passkey" | "totp", threadId: string | undefined, tabId: string | undefined): Promise<string | undefined> {
+  // ai-browser.SERVER.1: passkeys, live TOTP seeds and vault secrets are armed
+  // only in a bb server tab. A box thread's own tabs are refused, naming --where=server.
+  async function serverTabToArm(operation: "passkey" | "totp" | "secrets", threadId: string | undefined, tabId: string | undefined): Promise<string | undefined> {
     const target = await routeTarget(threadId, tabId);
     if (target.kind === "server") return resolveThreadTab(threadId, { tabId });
     if (!tabId && threadId) {
@@ -975,6 +997,7 @@ export default async function plugin(bb: BbPluginApi) {
         threadId: res.threadId,
         sessionCount: res.sessionCount,
         totp: res.totp,
+        secrets: res.secrets,
       };
     },
     async setViewport(input) {
@@ -1016,6 +1039,13 @@ export default async function plugin(bb: BbPluginApi) {
       const { totp } = res;
       if (!res.tabId || totp?.state !== "armed" || !totp.expiresAt) throw new Error("The AI Browser did not arm TOTP");
       return { tabId: res.tabId, totp: { state: "armed" as const, expiresAt: totp.expiresAt, period: Number(totp.period), digits: Number(totp.digits) } };
+    },
+    async armSecrets(input) {
+      const tabId = await serverTabToArm("secrets", input.threadId, input.tabId);
+      const res = await sendToDaemon("/secrets", { tabId, threadId: input.threadId, secrets: input.secrets, ttlSeconds: input.ttlSeconds });
+      const { secrets } = res;
+      if (!res.tabId || secrets?.state !== "armed" || !secrets.expiresAt || !Array.isArray(secrets.names)) throw new Error("The AI Browser did not arm the secrets");
+      return { tabId: res.tabId, secrets: { state: "armed" as const, names: secrets.names, expiresAt: secrets.expiresAt } };
     },
     async fillOneTimeCode(input) {
       const res = await sendToDaemon("/otp-fill", { tabId: input.tabId, threadId: input.threadId, code: input.code });
@@ -1111,7 +1141,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.agents.registerTool({
     name: "ai_browser_goal",
     description: "Give the browser-use agent a structured goal. It stops before irreversible actions unless authorized. Call ai_browser_close when done. Tabs expire after 10 idle minutes by default.",
-    instructions: "Call `ai_browser_close` for each tab when done. Goals, reads and human input reset the 10-minute idle timer. The AI Browser's browser-use agent is its only operator: describe website work as an `ai_browser_goal` spec, never as clicks. One goal per call with a clear stopping point, chained across calls; omit `startUrl` to continue on the current page. Put field values in `inputs` and anything for password, card, CVV, or one-time-code fields in `secrets` (the models see only their names; never put secret values in `goal`). For a passkey sign-in, first run `bb bitwarden request-passkey <https-origin> \"<purpose>\"` (owner approves the item; the key goes to the tab, never to you), then the sign-in goal. Use `successCriteria` for what the finished page shows, `failureCriteria` for dead ends, `constraints` for rules, `allowedDomains` to fence navigation, and `extract` (+ JSON Schema) to get data back; `report` holds the agent's own final answer. Check `status`: done = finished; failed = failure criteria met or the agent could not finish (`error`); needs_confirmation = stopped before an irreversible action (`pending_action`) or the page asked for confirmation: rerun with allowIrreversible=true only when the user approved that action; stuck/max_steps/timeout = rerun with a narrower goal or more inputs; blocked = a captcha could not be solved (see `error`); sensitive_fields_unfilled = rerun with `secrets`. aborted/error = the AI Browser stopped the goal itself (`error` names the cause); every result has a `goalId`, a goal outlives a dropped call (`bb ai-browser result --wait` gives your latest goal), and only `bb ai-browser cancel <goalId>` stops it. A goal that ends aborted or error without your cancel (above all with no steps), loses its tab, can't navigate, can't see or fill a field, loops on the wrong control, or hits a misbehaving CLI/spec option is a plugin bug, and fixing it is your job, at once and without asking anyone: never work around it or hand the task to the user. Spawn a subagent with the spec (secret values removed), the result and `bb ai-browser logs --goal=<goalId>`; it reproduces the failure, fixes it in https://github.com/bottlebrushes/bb-plugin-ai-browser with a test that fails before the fix, merges the pull request to main (from a box use `gh api -X PUT repos/bottlebrushes/bb-plugin-ai-browser/pulls/<n>/merge -f merge_method=merge`; only a merged fix counts; a merge reaches every machine) and reports the merge; then retry the goal. Boat boxes use their own Chrome when `boxBrowser` is `on`, or when `boxBrowser` is `threads` and the thread is listed in `boxBrowserThreads`. Use `where: \"server\"` or `--where=server` for the bb server browser. Passkeys and live TOTP are server-only and box-tab requests name `--where=server`.",
+    instructions: "Call `ai_browser_close` for each tab when done. Goals, reads and human input reset the 10-minute idle timer. The AI Browser's browser-use agent is its only operator: describe website work as an `ai_browser_goal` spec, never as clicks. One goal per call with a clear stopping point, chained across calls; omit `startUrl` to continue on the current page. Put field values in `inputs` and anything for password, card, CVV, or one-time-code fields in `secrets` (the models see only their names; never put secret values in `goal`). For a passkey sign-in, first run `bb bitwarden request-passkey <https-origin> \"<purpose>\"` (owner approves the item; the key goes to the tab, never to you), then the sign-in goal. For a card (or a password you should not see), run `bb bitwarden request \"<item>\" \"<purpose>\" --type card` with the tab open: the number and code go to the tab, never to you, and a goal there types them by name (`secrets: {\"card_number\": \"@vault\", ...}`). Use `successCriteria` for what the finished page shows, `failureCriteria` for dead ends, `constraints` for rules, `allowedDomains` to fence navigation, and `extract` (+ JSON Schema) to get data back; `report` holds the agent's own final answer. Check `status`: done = finished; failed = failure criteria met or the agent could not finish (`error`); needs_confirmation = stopped before an irreversible action (`pending_action`) or the page asked for confirmation: rerun with allowIrreversible=true only when the user approved that action; stuck/max_steps/timeout = rerun with a narrower goal or more inputs; blocked = a captcha could not be solved (see `error`); sensitive_fields_unfilled = rerun with `secrets`. aborted/error = the AI Browser stopped the goal itself (`error` names the cause); every result has a `goalId`, a goal outlives a dropped call (`bb ai-browser result --wait` gives your latest goal), and only `bb ai-browser cancel <goalId>` stops it. A goal that ends aborted or error without your cancel (above all with no steps), loses its tab, can't navigate, can't see or fill a field, loops on the wrong control, or hits a misbehaving CLI/spec option is a plugin bug, and fixing it is your job, at once and without asking anyone: never work around it or hand the task to the user. Spawn a subagent with the spec (secret values removed), the result and `bb ai-browser logs --goal=<goalId>`; it reproduces the failure, fixes it in https://github.com/bottlebrushes/bb-plugin-ai-browser with a test that fails before the fix, merges the pull request to main (from a box use `gh api -X PUT repos/bottlebrushes/bb-plugin-ai-browser/pulls/<n>/merge -f merge_method=merge`; only a merged fix counts; a merge reaches every machine) and reports the merge; then retry the goal. Boat boxes use their own Chrome when `boxBrowser` is `on`, or when `boxBrowser` is `threads` and the thread is listed in `boxBrowserThreads`. Use `where: \"server\"` or `--where=server` for the bb server browser. Passkeys and live TOTP are server-only and box-tab requests name `--where=server`.",
     parameters: z.object({
       ...goalSpecShape,
       tabId: z.string().optional().describe("Optional tabId. Omit to use the thread's active instance or create one"),
