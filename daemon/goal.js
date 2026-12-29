@@ -1453,8 +1453,13 @@ const GOALS_DIR = path.join(os.homedir(), ".patchright-browser", "goals");
 const GOAL_LOG_RETENTION_MS = 7 * 24 * 3600 * 1000;
 // The model that drives the browser and extracts data, on bb's Claude subscription.
 const AGENT_MODEL = "claude-sonnet-5";
-// A hung runner is killed this long after its own budget (maxSeconds, captcha time excluded).
-const RUNNER_GRACE_SECONDS = 90;
+// The runner's own model call can be blocked in a synchronous worker thread.
+// Kill it at the hard goal budget rather than allowing an extra grace period
+// that turns a maxSeconds goal into a much longer request or hides its timeout
+// from the caller.
+export function runnerKillAfterMs(maxSeconds, captchaMs = 0) {
+  return Math.max(0, Number(maxSeconds) || 0) * 1000 + Math.max(0, Number(captchaMs) || 0);
+}
 const EXTRACT_CHARS = 60000;
 
 function pruneGoalLogs(now = Date.now()) {
@@ -1525,7 +1530,7 @@ function runAgent(job, goal, signal, redact) {
     };
     const onAbort = () => kill(String(signal?.reason || "cancelled"));
     const hung = setInterval(() => {
-      if (Date.now() - started - goal.captchaMs > (job.spec.maxSeconds + RUNNER_GRACE_SECONDS) * 1000) {
+      if (Date.now() - started > runnerKillAfterMs(job.spec.maxSeconds, goal.captchaMs)) {
         kill(`budget exhausted (maxSeconds=${job.spec.maxSeconds})`);
       }
     }, 1000);
@@ -1557,7 +1562,10 @@ function runAgent(job, goal, signal, redact) {
     child.stderr.on("data", (d) => { stderr = (stderr + d).slice(-200000); });
     child.on("error", (err) => finish({ status: "aborted", error: `runner failed to start: ${err.message}`, steps: [] }));
     child.on("close", (code, termSignal) => {
-      if (killedFor) return finish({ status: "aborted", error: killedFor, steps: [] });
+      if (killedFor) {
+        const status = /^budget exhausted/.test(killedFor) ? "timeout" : "aborted";
+        return finish({ status, error: killedFor, steps: [] });
+      }
       try {
         const parsed = JSON.parse(stdout.trim().split("\n").pop());
         if (parsed?.status === "aborted" && !parsed.error) parsed.error = `runner exited with code ${code ?? "null"}${termSignal ? ` (${termSignal})` : ""}`;

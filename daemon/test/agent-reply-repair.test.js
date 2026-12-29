@@ -18,7 +18,7 @@ const PYTHON = [
 ].find((p) => p && fs.existsSync(p));
 
 const PROGRAM = `
-import asyncio, json, sys
+import asyncio, json, sys, time
 sys.path.insert(0, sys.argv[1])
 import agent
 from browser_use import Tools
@@ -46,8 +46,18 @@ async def required():
     await llm.ainvoke([UserMessage(content="x")], Output)
     return asked["schema"]["required"]
 
+def budget_timeout():
+    runner = agent.Runner.__new__(agent.Runner)
+    runner.spec = {"maxSeconds": 10}
+    runner.captcha_seconds = 0
+    runner.timed_out = False
+    runner.started = time.monotonic() - 4
+    return runner._budget_timeout(200)
+
 async def main():
     if len(sys.argv) > 2:
+        if sys.argv[2] == "budget":
+            return json.dump(budget_timeout(), agent.RESULT_OUT)
         return json.dump(await required(), agent.RESULT_OUT)
     json.dump([await reply(i) for i in json.load(sys.stdin)], agent.RESULT_OUT)
 asyncio.run(main())
@@ -110,4 +120,10 @@ test("ai-browser.MODEL.1 an answer is not refused for leaving out an optional fi
   const required = JSON.parse(run.stdout);
   assert.ok(required.includes("action"), run.stdout);
   assert.ok(!required.includes("plan_update"), run.stdout);
+});
+test("ai-browser.GOAL.8 model calls are capped by the remaining maxSeconds budget", { skip: !PYTHON }, () => {
+  const run = spawnSync(PYTHON, ["-c", PROGRAM, DAEMON_DIR, "budget"], { encoding: "utf8", timeout: 60000, env: { ...process.env, ANONYMIZED_TELEMETRY: "false" } });
+  assert.equal(run.status, 0, run.stderr);
+  const timeout = JSON.parse(run.stdout);
+  assert.ok(timeout > 5 && timeout <= 6, `remaining budget was ${timeout}s`);
 });

@@ -1187,10 +1187,22 @@ class Runner:
         self.captcha_seconds = 0.0
         self.last_input_search = False
         self.gate_calls = 0
+        self.started = None
 
     # -- daemon ---------------------------------------------------------------
 
+    def _budget_timeout(self, timeout):
+        """Keep synchronous daemon calls from outliving the goal budget."""
+        if self.started is None:
+            return timeout
+        remaining = self.spec["maxSeconds"] - (time.monotonic() - self.started - self.captcha_seconds)
+        if remaining <= 0:
+            self.timed_out = True
+            raise TimeoutError(f"goal budget exhausted (maxSeconds={self.spec['maxSeconds']})")
+        return min(timeout, max(0.1, remaining))
+
     def post_daemon(self, endpoint, body, timeout):
+        timeout = self._budget_timeout(timeout)
         req = urllib.request.Request(
             f"{self.daemon['baseUrl']}{endpoint}",
             data=json.dumps({"tabId": self.daemon["tabId"], "threadId": self.daemon["threadId"],
@@ -1385,6 +1397,7 @@ class Runner:
     async def run(self):
         spec = self.spec
         started = time.monotonic()
+        self.started = started
         target_id = self.job["targetId"]
         session = None
         agent = None
