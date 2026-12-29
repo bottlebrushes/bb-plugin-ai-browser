@@ -1567,6 +1567,7 @@ function startDetachedGoal(session, spec, claude, proxy) {
     session,
     abort,
     startedAt: Date.now(),
+    maxSeconds: Number(spec.maxSeconds) || 270,
     result: null,
     endedAt: null,
     goalLog,
@@ -1835,6 +1836,19 @@ const server = http.createServer(async (req, res) => {
 
     // ai-browser.GOAL.2: results are readable only by the owning thread and
     // remain available for 30 minutes after completion.
+    if (url.pathname === "/activeGoals") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        ok: true,
+        goals: [...goals.values()].filter((record) => !record.result).map((record) => ({
+          goalId: record.id,
+          threadId: record.threadId,
+          goalToken: record.session.goal?.claude?.goalToken || null,
+          maxSeconds: record.maxSeconds,
+        })).filter((record) => record.goalToken),
+      }));
+      return;
+    }
     if (url.pathname === "/goalResult") {
       // ai-browser.GOAL.2: without an id, the thread's latest goal, so a caller
       // whose connection dropped before it saw the id can still find it.

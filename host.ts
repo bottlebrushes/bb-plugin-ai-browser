@@ -14,12 +14,13 @@ import { daemonEnvironment, ModelProxy } from "./hostproxy.ts";
 const DAEMON_DIR = path.join(os.homedir(), ".patchright-browser");
 const VERSION_FILE = path.join(DAEMON_DIR, ".host-version");
 const PORT = 39482;
+const PROXY_PORT = PORT + 1;
 const DAEMON_URL = `http://127.0.0.1:${PORT}`;
 
 type Lease = { dispose(): Promise<void> };
 const tabLeases = new Map<string, { lease: Lease; threadId: string | null }>();
 const goalLeases = new Map<string, Lease>();
-const proxy = new ModelProxy();
+const proxy = new ModelProxy(DAEMON_DIR, PROXY_PORT);
 let starting: Promise<void> | null = null;
 
 function token(): string {
@@ -109,6 +110,16 @@ export default experimental_defineHostEntry({
       const result = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` })) as Record<string, unknown>;
       if (!res.ok && result.ok !== false) result.ok = false;
       if (!res.ok) result.status = res.status;
+      if (input.endpoint === "/activeGoals" && res.ok && Array.isArray(result.goals)) {
+        const activeTokens = result.goals
+          .map((goal) => goal && typeof goal === "object" && "goalToken" in goal ? goal.goalToken : null)
+          .filter((goalToken): goalToken is string => typeof goalToken === "string" && goalToken.length > 0);
+        await proxy.start();
+        proxy.reconcile(activeTokens);
+        for (const goalToken of activeTokens) {
+          if (!goalLeases.has(goalToken)) goalLeases.set(goalToken, context.experimental_retainWorker());
+        }
+      }
 
       // ai-browser.BOX.6: the worker stays while a tab is open, and only then.
       const tabId = typeof result.tabId === "string" ? result.tabId : typeof body?.tabId === "string" ? body.tabId : undefined;
