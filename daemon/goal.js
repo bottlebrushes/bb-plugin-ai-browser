@@ -1224,13 +1224,27 @@ export class PageDriver {
 // Card-like numbers: 4-digit groups (4242 4242 4242 4242) or 13-19 contiguous digits.
 const CARD_LIKE = /\b(?:\d{4}[ -]?){3}\d{1,7}\b|\b\d{13,19}\b/g;
 
+// A run of 6 or more digits, single spaces or dashes allowed between them.
+const DIGIT_RUN = /\d(?:[ -]?\d){5,}/g;
+
 // Secret values become [secret:<name>]; longest first so overlaps redact fully.
-function makeRedactor(secrets, includeShort = false) {
+// ai-browser.VAULT.4: a long numeric secret (a card number) is also redacted
+// where it shows up reformatted or in part, as a model describing a half-typed
+// field writes it ("4242 4242 424"): any run of 6+ digits found in its digits.
+export function makeRedactor(secrets, includeShort = false) {
   const values = Object.entries(secrets).filter(([, v]) => includeShort ? v.length > 0 : v.length >= 3)
     .sort((a, b) => b[1].length - a[1].length);
+  const numeric = values.map(([name, v]) => [name, v.replace(/[ -]/g, "")]).filter(([, d]) => /^\d{12,}$/.test(d));
   return (s) => {
     let out = String(s ?? "");
     for (const [name, value] of values) out = out.split(value).join(`[secret:${name}]`);
+    if (numeric.length) {
+      out = out.replace(DIGIT_RUN, (run) => {
+        const digits = run.replace(/[ -]/g, "");
+        const hit = numeric.find(([, d]) => d.includes(digits));
+        return hit ? `[secret:${hit[0]}]` : run;
+      });
+    }
     return out.replace(CARD_LIKE, "[number]");
   };
 }
@@ -1504,6 +1518,21 @@ function ensureAgentVenv() {
   return venvPromise;
 }
 
+// ai-browser.GOAL.9: the runner prints each finished step as a
+// {"progress": step} line before its result line, so a runner killed at the
+// budget (or crashing) still reports the steps it took.
+export function progressSteps(stdout) {
+  const steps = [];
+  for (const line of String(stdout).split("\n")) {
+    if (!line.startsWith('{"progress"')) continue;
+    try {
+      const { progress } = JSON.parse(line);
+      if (progress && typeof progress === "object") steps.push(progress);
+    } catch {}
+  }
+  return steps;
+}
+
 // ai-browser.GOAL.3/FIX.1: runner termination always has a cause and each
 // goal gets a redacted seven-day log.
 function runAgent(job, goal, signal, redact) {
@@ -1564,14 +1593,15 @@ function runAgent(job, goal, signal, redact) {
     child.on("close", (code, termSignal) => {
       if (killedFor) {
         const status = /^budget exhausted/.test(killedFor) ? "timeout" : "aborted";
-        return finish({ status, error: killedFor, steps: [] });
+        return finish({ status, error: killedFor, steps: progressSteps(stdout) });
       }
       try {
         const parsed = JSON.parse(stdout.trim().split("\n").pop());
         if (parsed?.status === "aborted" && !parsed.error) parsed.error = `runner exited with code ${code ?? "null"}${termSignal ? ` (${termSignal})` : ""}`;
+        if (parsed && !parsed.steps?.length) parsed.steps = progressSteps(stdout);
         finish(parsed);
       } catch {
-        finish({ status: "aborted", error: `runner exited with code ${code ?? "null"}${termSignal ? ` (${termSignal})` : ""}: ${redact(stderr.slice(-800))}`, steps: [] });
+        finish({ status: "aborted", error: `runner exited with code ${code ?? "null"}${termSignal ? ` (${termSignal})` : ""}: ${redact(stderr.slice(-800))}`, steps: progressSteps(stdout) });
       }
     });
     child.stdin.on("error", () => {});

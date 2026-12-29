@@ -86,10 +86,14 @@ test("ai-browser.GOAL.5 bb ai-browser goal --spec-file reads the file of the thr
   const host = new Proxy(bb, { get: (target, key) => (key in target ? target[key as keyof typeof bb] : sink) });
   try {
     await plugin(host as unknown as Parameters<typeof plugin>[0]);
-    const result = await run!(["goal", "--spec-file=spec.json"], { threadId: "thr_1", cwd: "/caller-only" });
-    assert.equal(result.exitCode, 1);
-    assert.match(result.stderr ?? "", /maxSeconds/);
-    assert.deepEqual(reads, [["host_swarm", "/caller-only/spec.json"]]);
+    // ai-browser.SERVER.4: `--spec-file spec.json` is the same option as `--spec-file=spec.json`.
+    for (const argv of [["goal", "--spec-file=spec.json"], ["goal", "--spec-file", "spec.json"]]) {
+      reads.length = 0;
+      const result = await run!(argv, { threadId: "thr_1", cwd: "/caller-only" });
+      assert.equal(result.exitCode, 1, argv.join(" "));
+      assert.match(result.stderr ?? "", /maxSeconds/);
+      assert.deepEqual(reads, [["host_swarm", "/caller-only/spec.json"]]);
+    }
   } finally {
     for (const dispose of disposers.reverse()) await dispose();
   }

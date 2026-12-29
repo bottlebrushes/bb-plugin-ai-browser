@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SecretSlot } from "../secrets.js";
-import { normalizeSpec, VAULT_PLACEHOLDER } from "../goal.js";
+import { makeRedactor, normalizeSpec, VAULT_PLACEHOLDER } from "../goal.js";
 
 // Made-up test values: a well-known test card number and code.
 const CARD = { card_number: "4242424242424242", card_code: "737", cardholder_name: "Jane Doe" };
@@ -60,4 +60,13 @@ test("ai-browser.VAULT.2 a @vault name the tab doesn't hold fails the goal inste
     () => normalizeSpec({ goal: "Pay", secrets: { card_number: VAULT_PLACEHOLDER, card_code: VAULT_PLACEHOLDER } }, { card_code: CARD.card_code }),
     (err) => err.statusCode === 400 && /card_number/.test(err.message) && !err.message.includes(CARD.card_code),
   );
+});
+
+test("ai-browser.VAULT.4 a card number is redacted also reformatted or in part, as a model describes a half-typed field", () => {
+  const redact = makeRedactor(CARD);
+  const text = redact("Card number shows \"4242 4242 424\" (Incomplete); earlier 4242-4242-4242-4242 and 424242424242");
+  assert.doesNotMatch(text, /4242/);
+  assert.match(text, /\[secret:card_number\]/);
+  // Digits that are not part of a held number stay readable.
+  assert.equal(redact("ZIP 10012, order 98765432"), "ZIP 10012, order 98765432");
 });

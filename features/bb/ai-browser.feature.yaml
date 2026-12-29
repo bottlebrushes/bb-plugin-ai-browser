@@ -37,6 +37,9 @@ components:
       5: "`bb ai-browser goal --spec-file=<path>` reads the file on the machine of the thread that runs the command, relative to the caller's directory, also when the browser runs on the bb server. A file that can't be read is an error naming that machine; the bb server's own files are read only for a caller without a thread machine"
       6: "A popup a goal opened can close at any moment, by itself or in the cleanup after the goal, without stopping the goal, losing its result, or affecting any other goal"
       7: "A model reply that carries a complete action list is used even when the model wrote its tool call as text with missing or wrong closing tags. A reply without a complete, known action is refused, never guessed at, and the goal's log holds it whole (up to 8000 characters)"
+      8: "The runner is stopped at the goal's maxSeconds plus the time captcha solving took, with no grace period: a model call still running then is cut off, and the goal ends `timeout` naming the budget"
+      9: "A goal stopped at its budget, or whose runner exits without a result, still returns every step that finished before it stopped (action, detail, action error), as a goal that ends by itself does"
+      10: "Every tab close is written to the daemon log with its cause: idle timeout, eviction at a tab or renderer limit, a caller's close, thread cleanup, or a page target that was gone. A goal ending, at its budget or otherwise, never closes its tab (GOAL.4)"
   BOX:
     name: The browser on a box
     requirements:
@@ -54,12 +57,19 @@ components:
       1: "A passkey (`bb bitwarden request-passkey`), a live TOTP seed (`bb bitwarden request ... --type login`) or a vault secret (VAULT) is armed only in a tab of the bb server's browser, never on a box, whose agent can reach its own Chrome directly. A thread on a box opens such a tab with `--where=server` (`where: \"server\"`), signs in there and keeps working in that tab; arming a box tab is refused with a reason naming `--where=server`"
       2: "A goal with `proxy: \"egress\"` (the Tailscale exit node) runs in a bb server tab"
       3: "The model calls of a box's goal run on the bb server (MODEL.1), asked for with a token the server issues for that goal alone and revokes when it ends. A box holds no Claude credential"
+      4: "`bb ai-browser read`, `events`, `status` and `tabs` take `--where=server` as `goal` does, so a thread on a box reads and lists its bb server tabs. Every option that takes a value accepts `--option=value` and `--option value`"
   VAULT:
     name: Vault secrets a tab holds for its goals
     requirements:
       1: "The Bitwarden broker, after the owner approved an item, hands its hidden values (a card's number, security code, expiry and holder, a login's password, hidden custom fields) to one tab through the `armSecrets` RPC, each under a name of lowercase letters, digits and `_` (such as `card_number`), for 30 to 1800 seconds (default 600). The tab keeps them in memory only. No RPC, `bb ai-browser status`, goal result or log returns a value: they report the names and their expiry"
       2: "A goal on that tab can type each held value by its name, as it types the spec's `secrets`: the held names join the spec's `secrets`, and a held value replaces a same-named entry the caller gave as the placeholder `@vault`. A `@vault` entry the tab doesn't hold fails the goal before it starts, so a placeholder is never typed. Held values are redacted from the goal's result, steps, report, page text, dialogs and events like the spec's own secrets, and the result's `vaultSecrets` names what the tab held"
       3: "A held value is forgotten at its expiry, and every one when the tab closes. Arming a name again replaces its value and expiry; other names stay"
+      4: "A held or spec secret of 12 or more digits (a card number) is also redacted where it appears reformatted or in part, as a model describing a half-filled field writes it: any run of 6 or more digits, spaces or dashes allowed between them, found within its digits"
+  INPUT:
+    name: Typing into fields that format themselves
+    requirements:
+      1: "One input action with clear=true into a single-line text field (a card number, an expiry, a security code, a phone number), also one inside a cross-origin frame such as a payment provider's card field, leaves the field holding the whole text. When the page dropped keys (a controlled field whose formatted value lands after the keystroke) or doubled a separator it adds itself (an MM/YY expiry turning 12/34 into 12//34), the input clears the field with real keys and types the text again one key at a time, slowly, without its separators when the field doubled them, then once more slower; a field that holds the text with only the separators its formatter adds counts as filled. Real Stripe Elements report the card complete"
+      2: "The agent learns when a secret's field needed that retry, whether it now holds the value, and how many letters and digits it shows when it still doesn't, never the value or any part of it; the runner's log holds lengths and outcomes only"
   MODEL:
     name: The model behind a goal
     requirements:

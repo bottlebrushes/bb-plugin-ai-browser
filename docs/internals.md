@@ -50,6 +50,30 @@ manifest, and clicks on line numbers or the hidden textarea never gave the
 editor focus, so Ctrl+A selected the whole page. Goals should ask for "one
 input action into the editor with the full text", not click + Ctrl+A + Delete.
 
+Formatted single-line fields (a card number in groups of four, an `MM/YY`
+expiry, a phone number) rewrite their value from the site's script as keys
+arrive. A controlled field whose formatted value lands a render after the
+keystroke drops keys typed in between, and browser-use types a key every few
+milliseconds: Bright Data's card number kept 15 of 16 digits once retyped, and
+its expiry, which adds the `/` itself, turned `12/34` into `12//34`. After each
+`input` into an `<input>` (clear=true, at most 64 characters), `agent.py` reads
+the field back once it stops changing. When it doesn't hold the text (only
+separators the formatter adds may differ), it clears the field with real
+select-all and Backspace keys, waits for it to settle and types again one key
+every 60 ms (the text's separators left out first when the field doubled them),
+then once more at 200 ms. This works the same inside a cross-origin frame
+(Stripe Elements). For a secret the model gets only a note that the field was
+retyped and whether it now holds the value (or how many letters and digits it
+shows); the runner's log holds lengths and outcomes only.
+
+The runner prints each finished step as a `{"progress": step}` line before
+its result line. The daemon kills the runner at `maxSeconds` plus captcha time
+with no grace period (a model call can be mid-flight), and then builds the
+result's `steps` from those lines, so a timed-out goal reports what it did.
+A goal's end never closes its tab; `daemon.log` has a `tab.close` entry with
+the cause of every close (idle timeout, eviction, a caller's close, thread
+cleanup, a page target that was gone).
+
 The browser daemon (`daemon/`, copied to `~/.patchright-browser` and restarted
 by `server.ts` whenever a bundled daemon file is newer) handles captchas
 before each agent step (`POST /goalStep` → `daemon/captcha.js`). A Cloudflare Turnstile widget
