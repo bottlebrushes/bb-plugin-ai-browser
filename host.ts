@@ -13,7 +13,7 @@ import { daemonEnvironment, ModelProxy } from "./hostproxy.ts";
 // template downloads nothing (BOX.3).
 const DAEMON_DIR = path.join(os.homedir(), ".patchright-browser");
 const VERSION_FILE = path.join(DAEMON_DIR, ".host-version");
-const PORT = 39482;
+const PORT = Number(process.env.PATCHRIGHT_PORT || 39482);
 const DAEMON_URL = `http://127.0.0.1:${PORT}`;
 
 type Lease = { dispose(): Promise<void> };

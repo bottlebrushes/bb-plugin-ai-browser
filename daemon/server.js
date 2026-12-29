@@ -13,6 +13,7 @@ import { SecretSlot } from "./secrets.js";
 import { Egress, proxyTimezone } from "./egress.js";
 import { chromeStats, reapOrphans, stopChrome } from "./process-guard.js";
 import { limits, reserve, scopedGoal, sweep } from "./lifecycle.js";
+import { HeldCalls } from "./held-calls.js";
 
 const config = limits();
 
@@ -1558,10 +1559,16 @@ function resolveSession(threadId) {
 
 // ai-browser.GOAL.1/GOAL.2/GOAL.3: start a goal independently of its HTTP
 // caller, retaining its result for result/cancel requests.
-function startDetachedGoal(session, spec, claude, proxy) {
+// ai-browser.FIX.4-1: a bb server that sends `{ hold: true }` for the model
+// collects the goal's model calls here (/modelCalls), and names the goal itself
+// so that it can record it before it starts.
+function startDetachedGoal(session, spec, claude, givenId) {
+  if (givenId && (!/^[\w-]{1,64}$/.test(givenId) || goals.has(givenId))) throw Object.assign(new Error("Invalid goal id"), { statusCode: 400 });
   pruneGoalLogs();
-  const goalId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const goalId = givenId || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const abort = new AbortController();
+  const held = claude?.hold ? new HeldCalls() : null;
+  if (held) abort.signal.addEventListener("abort", () => held.end(String(abort.signal.reason)), { once: true });
   const goalLog = path.join(GOALS_DIR, `${goalId}.log`);
   const record = {
     id: goalId,
@@ -1573,6 +1580,7 @@ function startDetachedGoal(session, spec, claude, proxy) {
     result: null,
     endedAt: null,
     goalLog,
+    held,
   };
   goals.set(goalId, record);
   session.goalStarting = true;
@@ -1580,7 +1588,7 @@ function startDetachedGoal(session, spec, claude, proxy) {
   void scopedGoal(session, false, abort, async () => runGoal(session, spec, {
     goalId,
     goalLog,
-    claude,
+    claude: held ? { held } : claude,
     daemon: { baseUrl: `http://127.0.0.1:${PORT}`, token: TOKEN },
     cdpUrl: `http://127.0.0.1:${session.browser.cdpPort}`,
   }, abort.signal)).then(result => {
@@ -1588,6 +1596,7 @@ function startDetachedGoal(session, spec, claude, proxy) {
   }, error => {
     record.result = { status: "aborted", error: error?.message || "goal failed", steps: [], goalId };
   }).finally(() => {
+    held?.end("it has its result");
     record.endedAt = Date.now();
     session.goalStarting = false;
     const result = record.result || { status: "aborted", error: "goal ended without a result", steps: [], goalId };
@@ -1863,6 +1872,22 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ok: true, goalId: record.id }));
       return;
     }
+    // ai-browser.SERVER.3: the bb server collects a goal's waiting model calls
+    // and answers each one. Nothing here depends on which bb server asks.
+    if (url.pathname === "/modelCalls" || url.pathname === "/modelAnswer") {
+      const record = goals.get(requestedGoalId);
+      if (!record?.held) throw Object.assign(new Error("Unknown goal"), { statusCode: 404 });
+      if (record.threadId !== (reqThreadId || null)) throw tabAccessDenied(record.tabId);
+      const gone = new AbortController();
+      res.on("close", () => gone.abort());
+      const reply = url.pathname === "/modelAnswer"
+        ? { delivered: record.held.answer(json.callId, json) }
+        : await record.held.collect(json.have || [], Number(json.waitMs) || 0, gone.signal);
+      if (gone.signal.aborted) return;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, ...reply }));
+      return;
+    }
     // ai-browser.FIX.1: return daemon diagnostics and one goal's redacted
     // runner log without exposing other threads' goal logs.
     if (url.pathname === "/logs") {
@@ -1925,6 +1950,9 @@ const server = http.createServer(async (req, res) => {
         targetId: session.targetId,
         url: session.currentUrl,
         title: session.currentTitle,
+        // Tells the bb server that this process has /modelCalls: one from
+        // before an update stays while a tab is open.
+        holdsModelCalls: true,
       }));
       return;
     }
@@ -2182,7 +2210,7 @@ const server = http.createServer(async (req, res) => {
       // ai-browser.GOAL.1: detach execution from the HTTP caller. Closing this
       // response never aborts the runner; only cancel, tab close, or thread
       // cleanup can abort it.
-      const started = startDetachedGoal(session, json.spec || {}, json.claude || null, json.proxy);
+      const started = startDetachedGoal(session, json.spec || {}, json.claude || null, json.goalId);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, ...started }));
       return;

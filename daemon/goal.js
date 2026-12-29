@@ -1475,6 +1475,10 @@ export function runnerKillAfterMs(maxSeconds, captchaMs = 0) {
   return Math.max(0, Number(maxSeconds) || 0) * 1000 + Math.max(0, Number(captchaMs) || 0);
 }
 const EXTRACT_CHARS = 60000;
+// How long Claude Code gets for one answer. A box's call can wait longer than this for a bb server that is
+// restarting (ai-browser.FIX.4-1), so the limit is on the run, not on the wait.
+const STEP_ANSWER_MS = 90_000;
+const EXTRACT_ANSWER_MS = 60_000;
 
 function pruneGoalLogs(now = Date.now()) {
   fs.mkdirSync(GOALS_DIR, { recursive: true });
@@ -1622,6 +1626,7 @@ async function extractData(claude, extract, report, text, url, signal) {
       text: `Instruction: ${extract.instruction}\nPage URL: ${url}\n\nThe browsing agent's final report:\n${report || "(none)"}\n\nFinal page text:\n${text}`,
     }],
     schema,
+    timeoutMs: EXTRACT_ANSWER_MS,
   }, signal);
   return wrap ? output.data : output;
 }
@@ -1629,13 +1634,13 @@ async function extractData(claude, extract, report, text, url, signal) {
 // ai-browser.MODEL.1: agent.py asks the daemon, which holds the goal's model
 // access; the runner's process never does.
 export function askForGoal(goal, request, signal) {
-  return ask(goal.claude, { ...request, model: AGENT_MODEL }, signal);
+  return ask(goal.claude, { ...request, model: AGENT_MODEL, timeoutMs: STEP_ANSWER_MS }, signal);
 }
 
 // ---------------------------------------------------------------------------
 // Goal run.
 
-// keys: { claude: { baseUrl, token } (bb's Account Pooler) or { baseUrl, goalToken } (on a box), daemon: { baseUrl, token }, cdpUrl }
+// keys: { claude: { baseUrl, token } (bb's Account Pooler) or { held: HeldCalls } (on a box), daemon: { baseUrl, token }, cdpUrl }
 export async function runGoal(session, rawSpec, keys, signal) {
   // ai-browser.VAULT.2: the tab's vault secrets are typed by name and redacted
   // from everything the goal returns, like the caller's own secrets.
@@ -1727,10 +1732,11 @@ export async function runGoal(session, rawSpec, keys, signal) {
   let data;
   let extractError;
   if (spec.extract && out.status === "done") {
-    // Extraction gets its own budget: the goal's may be spent.
+    // Extraction gets its own budget, as the goal's may be spent, and what is left of the goal's when that is more.
     try {
       const full = await driver.fullText(EXTRACT_CHARS);
-      const extractSignal = AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]);
+      const left = started + runnerKillAfterMs(spec.maxSeconds, goal.captchaMs) - Date.now();
+      const extractSignal = AbortSignal.any([AbortSignal.timeout(Math.max(EXTRACT_ANSWER_MS, left)), ...(signal ? [signal] : [])]);
       data = await extractData(keys.claude, spec.extract, report, redact(full.content), redactUrl(finalUrl, redact), extractSignal);
     } catch (err) {
       extractError = redact(err instanceof Error ? err.message : String(err));

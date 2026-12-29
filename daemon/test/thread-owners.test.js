@@ -37,7 +37,7 @@ test('ai-browser.GOAL.1 owner events and reconciliation close only threads bb re
     onDispose: fn => t.after(fn), log: { info: idle, warn: message => warnings.push(message) },
     agents: { registerTool: idle }, http: { route: idle }, rpc: { register: idle }, cli: { register: idle },
     settings: { define: () => ({ get: async () => ({ boxBrowser: 'off', boxBrowserThreads: '' }) }) },
-    hosts: { experimental_client: () => ({}) },
+    hosts: { experimental_client: () => ({}) }, storage: { kv: {} }, background: { service: idle },
     sdk: { threads: { async get({ threadId }) {
       if (threadId === 'missing') throw Object.assign(Error('missing'), { status: 404 });
       if (threadId === 'offline') { done(); throw Object.assign(Error('offline'), { status: 503 }); }
@@ -46,12 +46,13 @@ test('ai-browser.GOAL.1 owner events and reconciliation close only threads bb re
   };
   t.mock.timers.enable({ apis: ['setInterval'] });
   await plugin(bb);
-  for (const name of ['thread.archived', 'thread.deleted', 'thread.failed']) {
+  assert.equal(events.has('thread.failed'), false, 'a failed turn keeps the thread and its goal');
+  for (const name of ['thread.archived', 'thread.deleted']) {
     await events.get(name)({ thread: { id: name } });
   }
   t.mock.timers.tick(60000);
   await reconciled;
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(closed, ['thread.archived', 'thread.deleted', 'thread.failed', 'archived']);
+  assert.deepEqual(closed, ['thread.archived', 'thread.deleted', 'archived']);
   assert.equal(warnings.length, 2);
 });

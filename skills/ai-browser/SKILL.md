@@ -51,7 +51,7 @@ To replace the text of a code editor (CodeMirror, Monaco, Ace: a JSON/YAML manif
 - `sensitive_fields_unfilled`: the page needs a password/card/OTP value and no matching `secrets` were given; rerun with them.
 - `aborted` / `error`: the AI Browser stopped the goal itself; `error` names the cause. Unless you cancelled the goal yourself with `bb ai-browser cancel`, this is a plugin bug, never a reason to give up or ask the user: follow [When the AI Browser fails](#when-the-ai-browser-fails).
 
-Every result carries `goalId`. A goal keeps running if your call drops; get its result with `bb ai-browser result --wait` (your thread's latest goal; or `result <goalId> --wait`; tool `ai_browser_result`) instead of running it again. Results are kept 30 minutes. Stop a goal with `bb ai-browser cancel <goalId>` (tool `ai_browser_cancel`).
+Every result carries `goalId`. A goal keeps running if your call drops or bb restarts; get its result with `bb ai-browser result --wait` (your thread's latest goal; or `result <goalId> --wait`; tool `ai_browser_result`) instead of running it again. Results are kept 30 minutes. Stop a goal with `bb ai-browser cancel <goalId>` (tool `ai_browser_cancel`).
 
 ## When the AI Browser fails
 

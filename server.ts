@@ -9,12 +9,13 @@ import { z } from "zod";
 import nodeCrypto from "node:crypto";
 import { hostContract, type ModelCall } from "./contract.ts";
 import { runClaude, type ModelRequest } from "./daemon/claude.js";
+import { BoxGoals, Retry, type BoxGoal } from "./box-goals.ts";
 import { isTerminalGoalResultError, probeDaemon, waitForDaemonReady } from "./daemon-health.ts";
 import { ownerGoneReason, resolveTarget, serverOnlyRefusal, SERVER_TAB_SUFFIX, type BrowserTarget, type OwnerLookup, type RoutingSdk } from "./routing.ts";
 import { readSpecFile, type SpecFileSdk } from "./spec-file.ts";
 
 // The daemon files this plugin runs, on the bb server and on each box.
-const DAEMON_FILES = ["server.js", "lifecycle.js", "process-guard.js", "goal.js", "captcha.js", "claude.js", "passkey.js", "totp.js", "secrets.js", "egress.js", "agent.py", "agent_guard.py", "agent-requirements.txt", "package.json"];
+const DAEMON_FILES = ["server.js", "lifecycle.js", "process-guard.js", "goal.js", "held-calls.js", "captcha.js", "claude.js", "passkey.js", "totp.js", "secrets.js", "egress.js", "agent.py", "agent_guard.py", "agent-requirements.txt", "package.json"];
 
 const PATCHRIGHT_PORT = Number(process.env.PATCHRIGHT_PORT || 39482);
 const primaryUrl = `http://127.0.0.1:${PATCHRIGHT_PORT}`;
@@ -33,6 +34,7 @@ const accountPoolRouteSchema = z.discriminatedUnion("kind", [
 ]);
 
 type AccountPoolRoute = z.infer<typeof accountPoolRouteSchema>;
+const NO_ACCOUNT = "No Claude account available: add one to bb's Account Pooler (`bb pool`)";
 
 // A goal request stays open until the daemon's maxSeconds budget and optional
 // extraction finish. Node's default undici headers timeout is 300 seconds,
@@ -71,6 +73,7 @@ interface DaemonResponse {
   height?: number;
   deviceScaleFactor?: number;
   sessionCount?: number;
+  holdsModelCalls?: boolean;
   passkey?: { state: string; rpId: string; userName: string; expiresAt?: string; note?: string };
   totp?: { state: string; expiresAt?: string; period?: number; digits?: number };
   secrets?: { state: string; names?: string[]; expiresAt?: string; secrets?: Array<{ name: string; expiresAt: string }>; at?: string } | null;
@@ -666,10 +669,44 @@ export default async function plugin(bb: BbPluginApi) {
     return response as unknown as DaemonResponse;
   };
 
-  // ai-browser.SERVER.3: a box goal's model calls. The box gets a token for
-  // this goal alone; this loop collects the calls its host holds, runs each with
-  // Claude Code here on the bb server, and answers it. It ends with the goal,
-  // and the token with it.
+  // ai-browser.FIX.4-1: the box goals this server answers model calls for. They
+  // are recorded in the plugin's storage and go on at every load of the plugin.
+  const warn = (message: string) => bb.log.warn(`AI Browser: ${message}`);
+  const retry = new Retry(warn);
+  const boxGoals = new BoxGoals({
+    store: bb.storage.kv,
+    retry,
+    request: requestBrowserHost,
+    isUnknownGoal: isUnknownGoalError,
+    warn,
+    // ai-browser.SERVER.3: Claude Code runs here; the box gets its answer only.
+    async ask(request, signal) {
+      // After a bb restart the Account Pooler can load later than this plugin.
+      const route = await retry.run(signal, accountPoolRoute);
+      if (!route) throw new Error(NO_ACCOUNT);
+      return runClaude(route, request, signal);
+    },
+  });
+  bb.background.service("box-goals", {
+    async start(signal) {
+      const unsubscribe = [
+        bb.sdk.subscribe({ event: "host:changed", callback: ({ changes }) => { if (changes.includes("host-connected")) retry.wake(); } }),
+        bb.sdk.subscribe({ event: "system:changed", callback: ({ changes }) => { if (changes.includes("plugins-changed")) retry.wake(); } }),
+      ];
+      try {
+        await boxGoals.resume(signal);
+        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      } finally {
+        for (const stop of unsubscribe) stop();
+      }
+    },
+  });
+
+  // TRA-5192: model calls of a goal on a box whose browser process is from
+  // before held calls (it stays while a tab is open); removed with hostproxy.ts
+  // once none can run. The box gets a token for this goal alone; this loop
+  // collects the calls its host holds, runs each with Claude Code here on the bb
+  // server, and answers it. It ends with the goal, and the token with it.
   async function serveBoxGoal(hostId: string, goalToken: string, goalId: string, threadId: string | undefined, maxSeconds: number) {
     const deadline = Date.now() + (maxSeconds + 900) * 1000;
     const answer = async (call: ModelCall) => {
@@ -677,7 +714,7 @@ export default async function plugin(bb: BbPluginApi) {
       let body: string;
       try {
         const route = await claudeSubscription();
-        if (!route) throw new Error("No Claude account available: add one to bb's Account Pooler (`bb pool`)");
+        if (!route) throw new Error(NO_ACCOUNT);
         body = JSON.stringify(await runClaude(route, JSON.parse(call.body) as ModelRequest));
       } catch (error) {
         status = 502;
@@ -722,7 +759,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
   bb.events.on("thread.archived", ({ thread }) => closeOwner(thread.id, "thread archived"));
   bb.events.on("thread.deleted", ({ thread }) => closeOwner(thread.id, "thread deleted"));
-  bb.events.on("thread.failed", ({ thread }) => closeOwner(thread.id, "thread failed"));
+  // Not on thread.failed (GOAL.1): a failed turn ends neither its thread nor
+  // the thread's goal. Its tabs close when they have been idle.
 
   // Events may have occurred while the plugin was disabled. A network error
   // or server failure is not proof of deletion.
@@ -789,7 +827,7 @@ export default async function plugin(bb: BbPluginApi) {
     const daemonSpec = { ...spec };
     delete daemonSpec.where;
     // The panel owns the root. Navigate only once the goal owns its popups.
-    await sendToDaemon("/createTab", {
+    const opened = await sendToDaemon("/createTab", {
       tabId, threadId, url: "about:blank", proxy: spec.proxy, __where: where,
     });
     if (threadId && tabId) {
@@ -797,12 +835,25 @@ export default async function plugin(bb: BbPluginApi) {
     }
     let started = false;
     try {
-      // ai-browser.SERVER.3: a box goal gets a token for itself alone, never
-      // the Account Pooler's credential; serveBoxGoal answers its model calls.
-      const goalToken = selected.kind === "box" ? nodeCrypto.randomBytes(32).toString("hex") : undefined;
-      const claude = goalToken ? { goalToken } : await claudeSubscription();
+      // ai-browser.SERVER.3: a box never gets the Account Pooler's credential.
+      // Its browser process holds the goal's model calls, and boxGoals answers
+      // them; one from before held calls gets a token for this goal alone.
+      const boxGoal: BoxGoal | undefined = selected.kind === "box" && opened.holdsModelCalls ? {
+        goalId: `${Date.now()}-${nodeCrypto.randomBytes(6).toString("hex")}`,
+        hostId: selected.hostId,
+        threadId,
+        deadline: Date.now() + ((spec.maxSeconds ?? 270) + 900) * 1000,
+      } : undefined;
+      const goalToken = selected.kind === "box" && !boxGoal ? nodeCrypto.randomBytes(32).toString("hex") : undefined;
+      const subscription = goalToken ? undefined : await claudeSubscription();
+      if (boxGoal && !subscription) throw new Error(NO_ACCOUNT);
+      const claude = boxGoal ? { hold: true } : goalToken ? { goalToken } : subscription;
+      if (boxGoal) await boxGoals.record(boxGoal);
       const launched = await sendToDaemon("/goal", {
-        spec: daemonSpec, tabId, threadId, claude, proxy: spec.proxy, __where: where,
+        spec: daemonSpec, tabId, threadId, goalId: boxGoal?.goalId, claude, proxy: spec.proxy, __where: where,
+      }).finally(() => {
+        // Also when the answer was lost: the goal may have started.
+        if (boxGoal) boxGoals.serve(boxGoal);
       });
       if (!launched.goalId) throw new Error("AI Browser daemon did not return a goalId");
       started = true;
@@ -837,31 +888,32 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   // Ask the active pool for a caller-specific route instead of reading another
-  // plugin's private token files. The daemon reports a missing subscription.
-  async function claudeSubscription(): Promise<{ baseUrl: string; token: string } | undefined> {
+  // plugin's private token files. Undefined when the pool has no Claude account;
+  // throws while the pool can't be asked.
+  async function accountPoolRoute(): Promise<{ baseUrl: string; token: string } | undefined> {
     const plugins = bb.sdk.plugins as typeof bb.sdk.plugins & {
       experimental_discoverRpc(args: { method: string }): Promise<Array<{ pluginId: string }>>;
     };
-    let route: AccountPoolRoute;
-    try {
-      const [source] = await plugins.experimental_discoverRpc({ method: ACCOUNT_POOL_ROUTE_METHOD });
-      if (!source) return undefined;
-      const request = {
-        pluginId: source.pluginId,
-        method: ACCOUNT_POOL_ROUTE_METHOD,
-        input: { api: "anthropic-messages" },
-        outputSchema: accountPoolRouteSchema,
-        signal: AbortSignal.timeout(10_000),
-      };
-      route = await plugins.callRpc(request);
-    } catch {
-      return undefined;
-    }
+    const [source] = await plugins.experimental_discoverRpc({ method: ACCOUNT_POOL_ROUTE_METHOD });
+    if (!source) throw new Error("bb's Account Pooler is not loaded");
+    const request = {
+      pluginId: source.pluginId,
+      method: ACCOUNT_POOL_ROUTE_METHOD,
+      input: { api: "anthropic-messages" },
+      outputSchema: accountPoolRouteSchema,
+      signal: AbortSignal.timeout(10_000),
+    };
+    const route: AccountPoolRoute = await plugins.callRpc(request);
     if (route.kind === "unavailable") return undefined;
     return {
       baseUrl: route.baseUrl.replace(/\/+$/u, ""),
       token: route.token,
     };
+  }
+
+  // The daemon reports a missing subscription.
+  async function claudeSubscription(): Promise<{ baseUrl: string; token: string } | undefined> {
+    return accountPoolRoute().catch(() => undefined);
   }
 
   // 1. Streaming HTTP Route
