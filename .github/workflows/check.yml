@@ -28,4 +28,6 @@ jobs:
           scripts/check-public.sh
       - run: npm ci && npm ci --prefix daemon
       - run: node --experimental-strip-types --test test/*.test.ts
-      - run: npm test --prefix daemon
+      # One file at a time: several cold Chrome starts at once outlast the tests' 10-second wait on this runner.
+      - run: node --test --test-concurrency=1 "test/*.test.js"
+        working-directory: daemon
