@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { daemonEnvironment, ModelProxy } from "../hostproxy.ts";
 import { resolveTarget, serverOnlyRefusal, SERVER_TAB_SUFFIX, type RoutingSdk } from "../routing.ts";
+import { isUnknownGoalError } from "../server.ts";
 
 function fakeSdk(machines: Record<string, string | null>, calls: string[] = []): RoutingSdk {
   return {
@@ -55,6 +56,11 @@ test("ai-browser.SERVER.1 a --where=server tab stays on the bb server, and armin
   assert.match(serverOnlyRefusal("totp", box) ?? "", /--where=server/);
   assert.match(serverOnlyRefusal("secrets", box) ?? "", /vault secret.*--where=server/);
   assert.equal(serverOnlyRefusal("totp", { kind: "server", reason: "" }), null);
+});
+test("ai-browser.FIX.1 logs for a server goal fall back after a box reports Unknown goal", () => {
+  assert.equal(isUnknownGoalError(new Error("Unknown goal")), true);
+  assert.equal(isUnknownGoalError(new Error("Unknown or expired goal")), true);
+  assert.equal(isUnknownGoalError(new Error("permission denied")), false);
 });
 
 test("ai-browser.BOX.7 the box daemon gets no guardian proxy, placeholder or model credential", () => {

@@ -14,7 +14,7 @@ import { ownerGoneReason, resolveTarget, serverOnlyRefusal, SERVER_TAB_SUFFIX, t
 import { readSpecFile, type SpecFileSdk } from "./spec-file.ts";
 
 // The daemon files this plugin runs, on the bb server and on each box.
-const DAEMON_FILES = ["server.js", "lifecycle.js", "process-guard.js", "goal.js", "captcha.js", "claude.js", "passkey.js", "totp.js", "secrets.js", "egress.js", "agent.py", "agent-requirements.txt", "package.json"];
+const DAEMON_FILES = ["server.js", "lifecycle.js", "process-guard.js", "goal.js", "captcha.js", "claude.js", "passkey.js", "totp.js", "secrets.js", "egress.js", "agent.py", "agent_guard.py", "agent-requirements.txt", "package.json"];
 
 const PATCHRIGHT_PORT = Number(process.env.PATCHRIGHT_PORT || 39482);
 const primaryUrl = `http://127.0.0.1:${PATCHRIGHT_PORT}`;
@@ -187,6 +187,11 @@ let requestBrowserHost: (
   throw new Error("AI Browser box host is not available");
 };
 
+export function isUnknownGoalError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Unknown(?: or expired)? goal/u.test(message);
+}
+
 async function routeTarget(threadId?: string, tabId?: string, where?: string): Promise<BrowserTarget> {
   return resolveBrowserTarget(threadId, tabId, where);
 }
@@ -305,7 +310,7 @@ async function sendToDaemon(
       // ai-browser.SERVER.1-2: a box thread's --where=server and egress goals
       // live on the bb server, so a goal the box doesn't know is looked up there.
       const goalId = body?.goalId ?? endpointUrl.searchParams.get("goalId");
-      if (!goalId || !/Unknown or expired goal/u.test((error as Error)?.message ?? "")) throw error;
+      if (!goalId || !isUnknownGoalError(error)) throw error;
       return body
         ? sendToDaemon(endpoint, { ...body, __where: "server" }, signal)
         : sendToDaemon(`${endpoint}${endpoint.includes("?") ? "&" : "?"}where=server`, null, signal);

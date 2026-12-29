@@ -33,6 +33,7 @@ sys.stdout = sys.stderr
 from browser_use import ActionResult, Agent, BrowserProfile, BrowserSession, ChatAnthropic, Tools  # noqa: E402
 from browser_use.browser.watchdogs.aboutblank_watchdog import AboutBlankWatchdog  # noqa: E402
 from browser_use.browser.watchdogs.default_action_watchdog import DefaultActionWatchdog  # noqa: E402
+from agent_guard import is_aboutblank  # noqa: E402
 
 # ai-browser.GOAL: Browser-use's AboutBlankWatchdog can receive a stale
 # about:blank target event after the daemon has already navigated that tab to a
@@ -41,15 +42,7 @@ from browser_use.browser.watchdogs.default_action_watchdog import DefaultActionW
 _aboutblank_loading_animation = AboutBlankWatchdog._show_dvd_screensaver_loading_animation_cdp
 
 async def _show_aboutblank_animation_only(self, target_id, browser_session_label):
-    try:
-        cdp_session = await self.browser_session.get_or_create_cdp_session(target_id, focus=False)
-        current = await cdp_session.cdp_client.send.Runtime.evaluate(
-            params={"expression": "location.href", "returnByValue": True},
-            session_id=cdp_session.session_id,
-        )
-        if current.get("result", {}).get("value") != "about:blank":
-            return
-    except Exception:
+    if not await is_aboutblank(self.browser_session, target_id):
         return
     await _aboutblank_loading_animation(self, target_id, browser_session_label)
 
