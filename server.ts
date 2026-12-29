@@ -759,7 +759,8 @@ export default async function plugin(bb: BbPluginApi) {
   }
   bb.events.on("thread.archived", ({ thread }) => closeOwner(thread.id, "thread archived"));
   bb.events.on("thread.deleted", ({ thread }) => closeOwner(thread.id, "thread deleted"));
-  bb.events.on("thread.failed", ({ thread }) => closeOwner(thread.id, "thread failed"));
+  // Not on thread.failed (GOAL.1): a failed turn ends neither its thread nor
+  // the thread's goal. Its tabs close when they have been idle.
 
   // Events may have occurred while the plugin was disabled. A network error
   // or server failure is not proof of deletion.
