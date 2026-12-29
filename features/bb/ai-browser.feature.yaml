@@ -51,9 +51,15 @@ components:
   SERVER:
     name: What runs only on the bb server
     requirements:
-      1: "A passkey (`bb bitwarden request-passkey`) or a live TOTP seed (`bb bitwarden request ... --type login`) is armed only in a tab of the bb server's browser, never on a box, whose agent can reach its own Chrome directly. A thread on a box opens such a tab with `--where=server` (`where: \"server\"`), signs in there and keeps working in that tab; arming a box tab is refused with a reason naming `--where=server`"
+      1: "A passkey (`bb bitwarden request-passkey`), a live TOTP seed (`bb bitwarden request ... --type login`) or a vault secret (VAULT) is armed only in a tab of the bb server's browser, never on a box, whose agent can reach its own Chrome directly. A thread on a box opens such a tab with `--where=server` (`where: \"server\"`), signs in there and keeps working in that tab; arming a box tab is refused with a reason naming `--where=server`"
       2: "A goal with `proxy: \"egress\"` (the Tailscale exit node) runs in a bb server tab"
       3: "The model calls of a box's goal run on the bb server (MODEL.1), asked for with a token the server issues for that goal alone and revokes when it ends. A box holds no Claude credential"
+  VAULT:
+    name: Vault secrets a tab holds for its goals
+    requirements:
+      1: "The Bitwarden broker, after the owner approved an item, hands its hidden values (a card's number, security code, expiry and holder, a login's password, hidden custom fields) to one tab through the `armSecrets` RPC, each under a name of lowercase letters, digits and `_` (such as `card_number`), for 30 to 1800 seconds (default 600). The tab keeps them in memory only. No RPC, `bb ai-browser status`, goal result or log returns a value: they report the names and their expiry"
+      2: "A goal on that tab can type each held value by its name, as it types the spec's `secrets`: the held names join the spec's `secrets`, and a held value replaces a same-named entry the caller gave as the placeholder `@vault`. A `@vault` entry the tab doesn't hold fails the goal before it starts, so a placeholder is never typed. Held values are redacted from the goal's result, steps, report, page text, dialogs and events like the spec's own secrets, and the result's `vaultSecrets` names what the tab held"
+      3: "A held value is forgotten at its expiry, and every one when the tab closes. Arming a name again replaces its value and expiry; other names stay"
   MODEL:
     name: The model behind a goal
     requirements:

@@ -1323,7 +1323,11 @@ function normalizeDomain(d) {
   }
 }
 
-export function normalizeSpec(raw) {
+export const VAULT_PLACEHOLDER = "@vault";
+
+// `armed`: the tab's vault secrets (secrets.js). They join the spec's own and
+// win over a same-named entry, which a caller sets only as a placeholder.
+export function normalizeSpec(raw, armed = {}) {
   const goal = String(raw?.goal || "").trim();
   if (!goal) throw fail400("goal is required");
   const extract = raw.extract == null ? null : raw.extract;
@@ -1336,7 +1340,11 @@ export function normalizeSpec(raw) {
   if (!Array.isArray(files) || files.some((file) => typeof file !== "string")) {
     throw fail400("files must be an array of paths");
   }
-  const secrets = stringMap(raw.secrets, "secrets");
+  const secrets = { ...stringMap(raw.secrets, "secrets"), ...armed };
+  // A caller names a vault secret with the placeholder "@vault"; one the tab
+  // no longer holds (expired, tab closed) must fail, never be typed as text.
+  const missing = Object.keys(secrets).filter((name) => secrets[name] === VAULT_PLACEHOLDER);
+  if (missing.length) throw fail400(`This tab holds no vault secret ${missing.join(", ")} (expired or never armed): request the item again with \`bb bitwarden request ... --tab-id <tab>\``);
   return {
     goal,
     startUrl: raw.startUrl ? String(raw.startUrl) : undefined,
@@ -1591,7 +1599,10 @@ export function askForGoal(goal, request, signal) {
 
 // keys: { claude: { baseUrl, token } (bb's Account Pooler) or { baseUrl, goalToken } (on a box), daemon: { baseUrl, token }, cdpUrl }
 export async function runGoal(session, rawSpec, keys, signal) {
-  const spec = normalizeSpec(rawSpec);
+  // ai-browser.VAULT.2: the tab's vault secrets are typed by name and redacted
+  // from everything the goal returns, like the caller's own secrets.
+  const spec = normalizeSpec(rawSpec, session.secrets?.values() ?? {});
+  const vaultSecrets = session.secrets?.status();
   if (!keys.claude) throw fail400("No Claude account available: add one to bb's Account Pooler (`bb pool`)");
   if (spec.startUrl && !hostAllowed(spec, spec.startUrl)) throw fail400(`startUrl ${spec.startUrl} is outside allowedDomains`);
   const started = Date.now();
@@ -1716,6 +1727,8 @@ export async function runGoal(session, rawSpec, keys, signal) {
     ...(passkeyAfter ? { passkey: { ...passkeyAfter, ...(note ? { note } : {}) } } : {}),
     // The TOTP armed for this tab, or the one used up since the goal began.
     ...(totpArmed || (session.totp?.last && Date.parse(session.totp.last.at) >= started) ? { totp: session.totp.status() } : {}),
+    // The vault secrets this goal could type: names and expiry, never values.
+    ...(vaultSecrets?.state === "armed" ? { vaultSecrets } : {}),
     ...(data !== undefined ? { data } : {}),
     ...(extractError ? { extract_error: extractError } : {}),
     page,

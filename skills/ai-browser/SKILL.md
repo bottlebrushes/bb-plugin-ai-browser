@@ -79,7 +79,7 @@ When one happens, without asking anyone:
 Goals on boat boxes use that box's Chrome when `boxBrowser` is `on`, or when
 `boxBrowser` is `threads` and the thread is listed in `boxBrowserThreads`.
 Use `where: "server"` in a goal spec or `--where=server` for the bb server's
-browser. Passkeys and live TOTP are server-only; requests for a box tab are
+browser. Passkeys, live TOTP and vault secrets (cards, passwords) are server-only; requests for a box tab are
 refused and tell you to use `--where=server`. `bb ai-browser where` says where this
 thread's browser runs and why.
 
@@ -118,6 +118,18 @@ If the item has a TOTP seed, the same approval also puts the seed into the tab's
 {"secrets":{"username":"…","password":"…","totp_code":"live TOTP"}}
 ```
 The daemon computes the code at the moment it types `totp_code` (URI algorithm, digits, period; default SHA1/6/30s), waits for the next window when less than five seconds remain and does not reuse a code within one window, and forgets the seed at `armedUntil`, on replacement, or on tab close. `bb ai-browser status` reports only armed state and expiry. Do not type the `totp` value from the request output in the browser: it is computed at hand-out and may be stale by the time the code step appears.
+
+### Cards and other vault secrets
+
+Never put a card's number or security code in a goal spec yourself: the vault hands them to the tab. With this thread's AI Browser tab open (on a box, a `--where=server` tab), request the card:
+```bash
+bb bitwarden request "<card item>" "<purpose>" --type card [--id <item-id>] [--tab-id <tab>] [--minutes 1-30, default 10]
+```
+After the owner approves, the number, code, expiry and holder go into the tab's in-memory secret slot; the output shows only `brand`, `last4`, `expMonth`, `expYear`, `cardholderName` and `secretsLive: { tabId, armedUntil, secrets: ["card_number", "card_code", "card_exp_month", "card_exp_year", "card_expiry", "cardholder_name"] }`. Then run the payment goal on that tab and name the fields in `secrets` with the placeholder `"@vault"`; the tab types the vault's value for each:
+```json
+{"secrets":{"card_number":"@vault","card_code":"@vault","card_exp_month":"@vault","card_exp_year":"@vault","card_expiry":"@vault","cardholder_name":"@vault"}}
+```
+`card_exp_month` is two digits (`04`), `card_exp_year` four (`2028`), `card_expiry` is `MM/YY` for single expiry fields. A `"@vault"` name the tab doesn't hold (expired, never armed) fails the goal at once instead of being typed. The held names are added even when the spec omits them, and the result's `vaultSecrets` lists what the tab held. A login requested with `--tab-id` works the same way: its password goes to the slot as `password`, hidden custom fields as `field_<name>`, and none is printed. The tab forgets the values at `armedUntil` or when it closes; request again to re-arm.
 
 To fill an OTP field without a goal (or re-arm after `armedUntil`), `bb bitwarden request-totp <origin> "<purpose>" --tab-id <tab> [--id <item-id>]` types a fresh code (at least 10 s left) into the page's one-time-code field (`autocomplete="one-time-code"`, an OTP-named field, or split digit boxes) and re-arms the tab; it does not navigate or submit, and refuses while a goal runs on that tab. Output: `code`, `expiresAt`, `tabId`, `filled` (`fillError` if no OTP field was found), `armedUntil`.
 

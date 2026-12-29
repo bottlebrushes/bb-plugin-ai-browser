@@ -53,6 +53,7 @@ test("ai-browser.SERVER.1 a --where=server tab stays on the bb server, and armin
   const box = await resolveTarget(sdk, settings, "thr_box");
   assert.match(serverOnlyRefusal("passkey", box) ?? "", /--where=server/);
   assert.match(serverOnlyRefusal("totp", box) ?? "", /--where=server/);
+  assert.match(serverOnlyRefusal("secrets", box) ?? "", /vault secret.*--where=server/);
   assert.equal(serverOnlyRefusal("totp", { kind: "server", reason: "" }), null);
 });
 

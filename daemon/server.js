@@ -9,6 +9,7 @@ import { CAPTCHA_SECONDS, handleCaptcha } from "./captcha.js";
 import { PageDriver, answerDialog, askForGoal, runGoal } from "./goal.js";
 import { PasskeySlot } from "./passkey.js";
 import { TotpSlot, fillOneTimeCode } from "./totp.js";
+import { SecretSlot } from "./secrets.js";
 import { Egress, proxyTimezone } from "./egress.js";
 import { chromeStats, reapOrphans, stopChrome } from "./process-guard.js";
 import { limits, reserve, scopedGoal, sweep } from "./lifecycle.js";
@@ -694,6 +695,7 @@ class BrowserSession {
     this.driver = new PageDriver(this);
     this.passkey = new PasskeySlot(this);
     this.totp = new TotpSlot(this);
+    this.secrets = new SecretSlot();
   }
 
   onEvent(listener) {
@@ -1415,6 +1417,7 @@ class BrowserSession {
     this.browser.createdTargetIds.delete(this.targetId);
     void this.passkey.disarm("closed").catch(() => {});
     void this.totp.disarm("closed").catch(() => {});
+    this.secrets.disarm("closed");
     for (const { reject } of this.pendingCdp.values()) reject(new Error("Tab closed"));
     this.pendingCdp.clear();
     clearTimeout(this.frameCaptureTimer);
@@ -1666,6 +1669,7 @@ const server = http.createServer(async (req, res) => {
       width: targetSession?.currentWidth ?? 1280,
       passkey: targetSession?.passkey.status() ?? null,
       totp: targetSession?.totp.status() ?? null,
+      secrets: targetSession?.secrets.status() ?? null,
     }));
     return;
   }
@@ -1987,7 +1991,7 @@ const server = http.createServer(async (req, res) => {
     if (!session || session.closed) {
       // Late runner callbacks, resize observers and stale closes must never
       // start Chrome. Only explicit opens/navigation can allocate a tab.
-      if (!["/goal", "/goto", "/passkey", "/totp"].includes(url.pathname) || session?.disposed) {
+      if (!["/goal", "/goto", "/passkey", "/totp", "/secrets"].includes(url.pathname) || session?.disposed) {
         throw Object.assign(new Error("No AI Browser tab is open for this thread"), { statusCode: 404 });
       }
       session = await getOrCreateSession(reqTabId, reqThreadId, json.url || "about:blank", json.width, json.height, json.deviceScaleFactor, json.proxy);
@@ -2006,7 +2010,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    if (["/goto", "/history", "/mouse", "/keyboard", "/insertText", "/passkey", "/totp"].includes(url.pathname)) {
+    if (["/goto", "/history", "/mouse", "/keyboard", "/insertText", "/passkey", "/totp", "/secrets"].includes(url.pathname)) {
       session.lastActive = Date.now();
     }
 
@@ -2278,6 +2282,14 @@ const server = http.createServer(async (req, res) => {
       const totp = await session.totp.arm(json.seed, json.ttlSeconds);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, tabId: session.tabId, threadId: session.threadId, totp }));
+      return;
+    }
+    // Vault values (a card, a password) for goals on this tab (see secrets.js).
+    // The body holds them: never log them or echo them back.
+    if (url.pathname === "/secrets") {
+      const secrets = session.secrets.arm(json.secrets, json.ttlSeconds);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, tabId: session.tabId, threadId: session.threadId, secrets }));
       return;
     }
     if (url.pathname === "/totp-code") {

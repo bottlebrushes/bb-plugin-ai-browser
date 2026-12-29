@@ -89,6 +89,15 @@ for longer (`maxSeconds` can be up to 270). For long goals, use the CLI with
 a spec file so the command can remain open for the complete run:
 `bb ai-browser goal --spec-file=<path>`.
 
+Vault secrets (`daemon/secrets.js`): the Bitwarden broker's `request`
+for a card (or a login with `--tab-id`) sends the item's hidden values to the
+`armSecrets` RPC, which puts them in the tab's in-memory `SecretSlot` under
+names such as `card_number`. `runGoal` merges the slot into the spec's
+`secrets` before it builds the redactor, so the agent types them by name
+(`<secret>card_number</secret>`) and every returned text redacts them. The
+slot never returns a value: `status()` lists names and expiry. Before it, the
+broker printed a card's number and code to the agent that asked for it.
+
 Passkeys (`daemon/passkey.js`): the Bitwarden broker's
 `bb bitwarden request-passkey` sends an approved item's passkey to the
 `armPasskey` RPC, which arms the thread's tab with WebAuthn virtual
