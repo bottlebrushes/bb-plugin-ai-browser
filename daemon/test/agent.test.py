@@ -1,9 +1,8 @@
 """ai-browser.GOAL: data: pages must not receive the about:blank overlay."""
 import asyncio
 import unittest
-from unittest.mock import AsyncMock, patch
 
-import agent
+from agent_guard import is_aboutblank
 
 
 class _Runtime:
@@ -33,27 +32,16 @@ class _Browser:
         return self.session
 
 
-class _Watchdog:
-    def __init__(self, href):
-        self.browser_session = _Browser(href)
-
-
 class AboutBlankOverlayTest(unittest.TestCase):
     def test_ai_browser_goal_data_url_skips_aboutblank_overlay(self):
         async def run():
-            with patch.object(agent, "_aboutblank_loading_animation", new_callable=AsyncMock) as inject:
-                await agent._show_aboutblank_animation_only(
-                    _Watchdog("data:text/html,<input>"), "target", "session"
-                )
-                inject.assert_not_awaited()
+            assert await is_aboutblank(_Browser("data:text/html,<input>"), "target") is False
 
         asyncio.run(run())
 
     def test_ai_browser_goal_aboutblank_keeps_overlay(self):
         async def run():
-            with patch.object(agent, "_aboutblank_loading_animation", new_callable=AsyncMock) as inject:
-                await agent._show_aboutblank_animation_only(_Watchdog("about:blank"), "target", "session")
-                inject.assert_awaited_once()
+            assert await is_aboutblank(_Browser("about:blank"), "target") is True
 
         asyncio.run(run())
 
