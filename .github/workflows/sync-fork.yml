@@ -1,0 +1,30 @@
+# Each push to the default branch updates the fork named in FORK_REPOSITORY (owner/name). The deploy key can
+# write to that fork only. Never forced: a fork with a change of its own fails here.
+name: sync fork
+on:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+concurrency: sync-fork
+jobs:
+  sync:
+    if: vars.FORK_REPOSITORY != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Push to the fork
+        env:
+          FORK: ${{ vars.FORK_REPOSITORY }}
+          KEY: ${{ secrets.FORK_DEPLOY_KEY }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          install -m 700 -d ~/.ssh
+          (umask 077; printf '%s\n' "$KEY" > ~/.ssh/fork)
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/fork -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          git push "git@github.com:${FORK}.git" "HEAD:refs/heads/${BRANCH}"

@@ -1,0 +1,11 @@
+{
+  "name": "patchright-browser-daemon",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "ws": "^8.21.3"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}
