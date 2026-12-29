@@ -1,0 +1,38 @@
+{
+  "name": "bb-plugin-ai-browser",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": "github:bottlebrushes/bb-plugin-ai-browser",
+  "type": "module",
+  "description": "Undetected Chrome docked in bb's side tab, operated solely by a browser-use agent from structured goal specs, with captcha solving and a live screencast.",
+  "engines": {
+    "bb": ">=0.41",
+    "bbPluginSdk": ">=0.4.34"
+  },
+  "bb": {
+    "name": "AI Browser",
+    "description": "Live browser in the bb side tab, driven by a browser-use agent from structured goal specs (inputs, secrets, criteria, extraction) with built-in captcha solving.",
+    "branding": {
+      "icon": "Globe"
+    },
+    "server": "./server.ts",
+    "host": "./host.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "dependencies": {
+    "undici": "6.21.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.4.47",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}

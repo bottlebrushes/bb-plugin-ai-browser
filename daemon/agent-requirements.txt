@@ -1,0 +1,4 @@
+# Python side of the AI Browser goal runner (agent.py). The daemon builds
+# ~/.patchright-browser/agent-venv from this file and rebuilds it whenever the file
+# changes. Pinned: the browser-use upstream automation bumps it after a smoke run.
+browser-use==0.13.14

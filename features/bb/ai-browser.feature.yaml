@@ -1,0 +1,70 @@
+feature:
+  name: ai-browser
+  product: bb
+  version: "0.1"
+  description: |
+    The AI Browser plugin (this repository, github.com/bottlebrushes/bb-plugin-ai-browser)
+    gives a bb thread a real Chrome shown live in bb's side panel, operated
+    only by a browser-use agent from structured goal specs. The goal spec,
+    its results, captchas, passkeys and TOTP are documented in
+    skills/ai-browser/SKILL.md. This spec covers how long a goal lives, where
+    a thread's browser runs, what runs only on the bb server, and how agents
+    fix the plugin when it fails them.
+
+    A "box" is a boat sandbox running bb threads (a machine a
+    bb machine provider creates for a thread). The "bb server" is the machine
+    running bb's server. A goal "fails on the AI Browser"
+    when the plugin itself stops it: no step taken, a browser or runner
+    crash, Chrome not starting, a control the agent can't see or use, or a
+    spec option that misbehaves; a site refusing a login or a captcha that
+    can't be solved is not such a failure.
+
+    Out of scope: the goal spec's fields and the browser-use agent's
+    behaviour on a page, which the skill documents.
+  prerequisites:
+    - bb with plugin host entries (`bb.host`) on every enrolled machine
+    - The boat template built with the AI Browser's runtime
+    - The Account Pooler on the bb server with a Claude account (`bb pool status`), and Claude Code installed there
+
+components:
+  GOAL:
+    name: How long a goal lives
+    requirements:
+      1: "A goal runs until it finishes, fails, or reaches its own budget (maxSteps, maxSeconds). A caller whose connection to bb drops (a CLI or tool call, a machine reconnecting to bb, a network blip) does not stop it. Only `bb ai-browser cancel <goalId>` (tool `ai_browser_cancel`), closing its tab, or archiving its thread stops it"
+      2: "Every goal has an id, in its result. `bb ai-browser result [<goalId>] [--wait]` (tool `ai_browser_result`) returns the result of a goal of the same thread until 30 minutes after it ends, and without an id the thread's latest goal, so a caller that lost its connection, even before it saw the id, gets the result without running the goal again"
+      3: "A goal that ends without finishing names its cause in `error`: who cancelled it and through which command, the browser or the runner exiting (with its exit code or signal), Chrome not starting, or the budget it used up. No goal ends `aborted` without a cause"
+      4: "A goal that fails or is cancelled leaves its tab open and unlocked at the page it reached until the tab's idle timeout, so the caller can read the page and continue from it"
+      5: "`bb ai-browser goal --spec-file=<path>` reads the file on the machine of the thread that runs the command, relative to the caller's directory, also when the browser runs on the bb server. A file that can't be read is an error naming that machine; the bb server's own files are read only for a caller without a thread machine"
+      6: "A popup a goal opened can close at any moment, by itself or in the cleanup after the goal, without stopping the goal, losing its result, or affecting any other goal"
+      7: "A model reply that carries a complete action list is used even when the model wrote its tool call as text with missing or wrong closing tags. A reply without a complete, known action is refused, never guessed at, and the goal's log holds it whole (up to 8000 characters)"
+  BOX:
+    name: The browser on a box
+    requirements:
+      1: "A thread on a box runs its AI Browser on that box: Chrome, the goal daemon and the browser-use runner start on the box, through the plugin's host entry, when the thread first opens a tab or runs a goal. Its goals, reads and tabs use the bb server's browser only where SERVER sends them"
+      2: "A thread on any other machine (the bb server, a Mac, a boxes.dev devbox) uses the bb server's browser"
+      3: "A box's first goal starts its first step within 20 seconds without downloading anything: Chrome, Xvfb, Mesa GL, uv and the runner's Python environment at the pinned daemon/agent-requirements.txt come with the box template. On a box whose runtime is missing or at another pin, the host entry builds it once and the goal waits for that, saying so in its first progress line"
+      4: "The side panel shows a box's tab live and sends a person's clicks and typing to it, as for the bb server's browser. While the box is stopped its tabs are gone, and the panel says the browser stopped with its box"
+      5: "A box's browser profile (cookies, storage, history) stays on the box and is removed with it. The template carries no profile, and a profile is never copied to another box or to the bb server"
+      6: "A box's browser has the bb server's limits (tabs, renderers, processes, idle times) and stops when it has had no tab for its idle time, so an idle box runs no Chrome"
+      7: "A box's browser connects to sites directly, not through the sandbox guardian's proxy: it carries no guardian placeholder, and the guardian never opens its traffic"
+      8: "The daemon on a box listens on loopback only, behind its own token. The bb server reaches it only through bb (host RPC or bb's shared port tunnel), never through a port open to the internet"
+  SERVER:
+    name: What runs only on the bb server
+    requirements:
+      1: "A passkey (`bb bitwarden request-passkey`) or a live TOTP seed (`bb bitwarden request ... --type login`) is armed only in a tab of the bb server's browser, never on a box, whose agent can reach its own Chrome directly. A thread on a box opens such a tab with `--where=server` (`where: \"server\"`), signs in there and keeps working in that tab; arming a box tab is refused with a reason naming `--where=server`"
+      2: "A goal with `proxy: \"egress\"` (the Tailscale exit node) runs in a bb server tab"
+      3: "The model calls of a box's goal run on the bb server (MODEL.1), asked for with a token the server issues for that goal alone and revokes when it ends. A box holds no Claude credential"
+  MODEL:
+    name: The model behind a goal
+    requirements:
+      1: "Every model call (the browser-use agent, the irreversible-action check, extraction, captcha solving) runs the Claude Code program on the bb server, on the account set up in that bb, which the Account Pooler picks. The plugin sends no request to a model provider itself, and never identifies itself as another program"
+      2: "A model call can't act on the bb server. Claude Code gets no tool, no setting, plugin or MCP server, an empty home and working folder, and none of the server's environment. A web page's text that names a file (`@/path`) or a command doesn't make it read or run one"
+      3: "Before the first call with a Claude Code version, the plugin checks MODEL.2 with a planted file and a local stand-in for the model API. A version that sends the file's content, or can't be checked, is not used, and the goal's error says so"
+  FIX:
+    name: Agents fix the plugin
+    requirements:
+      1: "An agent reads its browser's logs itself: `bb ai-browser logs [--goal <goalId>] [--tail <n>]` prints the daemon log and the goal's runner log from the machine the goal ran on, a box or the bb server. On a box the files are ~/.patchright-browser/daemon.log and ~/.patchright-browser/goals/<goalId>.log, kept 7 days"
+      2: "When a goal fails on the AI Browser, the agent does not work around it or hand the task to a person. It spawns a subagent that reproduces the failure on its own machine, fixes it in this repository with a test that fails before the fix, merges it to main through a pull request and reports the merge; the agent then retries the goal. A fix that is uncommitted, only in a local copy, or only on one machine does not count"
+      3: "The plugin's skill (skills/ai-browser/SKILL.md) and the instructions the plugin gives every thread state FIX.2, with this repository's URL and the log command of FIX.1"
+      4: "The bb server runs the plugin installed from this repository's main branch, never from a working copy. A merge to main updates the installed plugin on the bb server within 10 minutes, started by the merge's push event, not by polling, and every box runs the new version from its next goal. An update never stops a running goal: a daemon moves to the new version once it has no running goal"
+      5: "An agent on a box can push branches to this repository and open and merge pull requests on it, also through a credential proxy. main takes changes only through a pull request"
