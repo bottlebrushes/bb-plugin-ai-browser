@@ -58,6 +58,7 @@ interface DaemonResponse {
   url?: string;
   result?: unknown;
   goalId?: string;
+  goals?: Array<{ goalId?: string; threadId?: string | null; goalToken?: string; maxSeconds?: number }>;
   done?: boolean;
   status?: string;
   logs?: { daemon: string; goal?: string; goalId?: string };
@@ -186,6 +187,11 @@ let requestBrowserHost: (
 ) => Promise<DaemonResponse> = async () => {
   throw new Error("AI Browser box host is not available");
 };
+let resumeBoxGoalPump: (
+  hostId: string,
+  endpoint: string,
+  signal?: AbortSignal,
+) => Promise<void> = async () => {};
 
 export function isUnknownGoalError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -305,6 +311,7 @@ async function sendToDaemon(
   }
   if (typeof target !== "string") {
     try {
+      await resumeBoxGoalPump(target.hostId, endpoint, signal);
       return await requestBrowserHost(target.hostId, endpoint, body, signal);
     } catch (error) {
       // ai-browser.SERVER.1-2: a box thread's --where=server and egress goals
@@ -709,6 +716,33 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  const resumedBoxGoals = new Set<string>();
+  const startBoxPump = (hostId: string, goalToken: string, goalId: string, threadId: string | undefined, maxSeconds: number) => {
+    const key = `${hostId}:${goalToken}`;
+    if (resumedBoxGoals.has(key)) return;
+    resumedBoxGoals.add(key);
+    void serveBoxGoal(hostId, goalToken, goalId, threadId, maxSeconds)
+      .catch((error) => bb.log.warn(`AI Browser: model calls of box goal ${goalId} stopped: ${(error as Error)?.message ?? error}`))
+      .finally(() => resumedBoxGoals.delete(key));
+  };
+  resumeBoxGoalPump = async (hostId, endpoint, signal) => {
+    if (!endpoint.startsWith("/goalResult")) return;
+    const active = await requestBrowserHost(hostId, "/activeGoals", null, signal);
+    for (const goal of Array.isArray(active.goals) ? active.goals : []) {
+      if (!goal || typeof goal !== "object") continue;
+      const goalToken = typeof goal.goalToken === "string" ? goal.goalToken : "";
+      const goalId = typeof goal.goalId === "string" ? goal.goalId : "";
+      if (!goalToken || !goalId) continue;
+      startBoxPump(
+        hostId,
+        goalToken,
+        goalId,
+        typeof goal.threadId === "string" ? goal.threadId : undefined,
+        Number(goal.maxSeconds) || 270,
+      );
+    }
+  };
+
   await selectDaemon();
 
   async function closeOwner(threadId: string, reason: string) {
@@ -807,8 +841,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!launched.goalId) throw new Error("AI Browser daemon did not return a goalId");
       started = true;
       if (goalToken && selected.kind === "box") {
-        void serveBoxGoal(selected.hostId, goalToken, launched.goalId, threadId, spec.maxSeconds ?? 270)
-          .catch((error) => bb.log.warn(`AI Browser: model calls of box goal ${launched.goalId} stopped: ${(error as Error)?.message ?? error}`));
+        startBoxPump(selected.hostId, goalToken, launched.goalId, threadId, spec.maxSeconds ?? 270);
       }
       // ai-browser.GOAL.1/GOAL.2: caller cancellation only ends this wait;
       // the detached daemon goal keeps running and can be fetched by id.

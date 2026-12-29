@@ -9,6 +9,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const CALL_TIMEOUT_MS = 180_000;
 const STDERR_KEPT = 2000;
@@ -195,13 +196,30 @@ export async function runClaude(route, request, signal, bin = findClaude()) {
  */
 export async function ask(claude, request, signal) {
   if (!claude.goalToken) return runClaude(claude, request, signal);
-  const res = await fetch(`${claude.baseUrl}/ask`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${claude.goalToken}` },
-    body: JSON.stringify(request),
-    signal,
-  });
-  const reply = await res.json().catch(() => null);
-  if (!res.ok || !reply) throw new Error(String(reply?.error || `the bb server did not answer the model call (HTTP ${res.status})`));
-  return reply;
+  let lastError;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let res;
+    try {
+      res = await fetch(`${claude.baseUrl}/ask`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${claude.goalToken}` },
+        body: JSON.stringify(request),
+        signal,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      lastError = error;
+      if (attempt === 4) break;
+      await sleep(100 * 2 ** attempt);
+      continue;
+    }
+    const reply = await res.json().catch(() => null);
+    if (res.ok && reply) return reply;
+    const message = String(reply?.error || `the bb server did not answer the model call (HTTP ${res.status})`);
+    if (res.status !== 503 && res.status !== 504) throw new Error(message);
+    lastError = new Error(message);
+    if (attempt === 4) break;
+    await sleep(100 * 2 ** attempt);
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
