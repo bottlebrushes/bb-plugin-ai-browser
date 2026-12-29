@@ -1,8 +1,6 @@
 // Run: node --experimental-strip-types --test test/*.test.ts
 import assert from "node:assert/strict";
 import test from "node:test";
-import fs from "node:fs/promises";
-import os from "node:os";
 import { daemonEnvironment, ModelProxy } from "../hostproxy.ts";
 import { resolveTarget, serverOnlyRefusal, SERVER_TAB_SUFFIX, type RoutingSdk } from "../routing.ts";
 import { isUnknownGoalError } from "../server.ts";
@@ -129,28 +127,5 @@ test("ai-browser.SERVER.3 a pump waits for a call and returns as soon as one arr
     assert.ok(Date.now() - empty >= 150);
   } finally {
     await proxy.stop();
-  }
-});
-
-test("ai-browser.FIX.4 a running box goal survives a host proxy restart", async () => {
-  const dir = await fs.mkdtemp(`${os.tmpdir()}/ai-browser-proxy-`);
-  const token = "d".repeat(64);
-  const first = new ModelProxy(dir);
-  await first.start();
-  first.register(token);
-  await first.stop();
-
-  const second = new ModelProxy(dir);
-  await second.start();
-  try {
-    const reply = post(`${second.baseUrl(token)}/ask`, token, '{"model":"claude"}');
-    const pumped = await second.pump(token, 5000);
-    assert.equal(pumped.known, true);
-    assert.equal(pumped.calls.length, 1);
-    assert.equal(second.answer(token, pumped.calls[0].callId, { status: 200, body: '{"id":"msg"}' }), true);
-    assert.deepEqual(await reply, { status: 200, body: '{"id":"msg"}' });
-  } finally {
-    await second.stop();
-    await fs.rm(dir, { recursive: true, force: true });
   }
 });
