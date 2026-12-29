@@ -1,7 +1,5 @@
 import http from "node:http";
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { ModelCall } from "./contract.ts";
 
@@ -35,62 +33,20 @@ export class ModelProxy {
   private server: http.Server | null = null;
   private port = 0;
   private readonly goals = new Map<string, Goal>();
-  private readonly persisted = new Set<string>();
-  private readonly storageFile: string | null;
-  private readonly listenPort: number;
-
-  constructor(storageDir: string | null = null, listenPort = 0) {
-    this.storageFile = storageDir ? path.join(storageDir, "model-goals.json") : null;
-    this.listenPort = listenPort;
-  }
-
-  private loadPersisted(): void {
-    if (!this.storageFile || this.persisted.size || !fs.existsSync(this.storageFile)) return;
-    try {
-      const values = JSON.parse(fs.readFileSync(this.storageFile, "utf8"));
-      if (!Array.isArray(values)) return;
-      for (const value of values) {
-        if (typeof value !== "string" || !value) continue;
-        this.persisted.add(value);
-        this.goals.set(value, { queue: [], pending: new Map(), wake: new Set() });
-      }
-    } catch {}
-  }
-
-  private savePersisted(): void {
-    if (!this.storageFile) return;
-    const dir = path.dirname(this.storageFile);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const temp = `${this.storageFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify([...this.persisted]), { mode: 0o600 });
-    fs.chmodSync(temp, 0o600);
-    fs.renameSync(temp, this.storageFile);
-    fs.chmodSync(this.storageFile, 0o600);
-  }
 
   async start(): Promise<void> {
     if (this.server) return;
-    this.loadPersisted();
     const server = http.createServer((req, res) => void this.handle(req, res));
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(this.listenPort, "127.0.0.1", () => resolve());
+      server.listen(0, "127.0.0.1", () => resolve());
     });
     this.server = server;
     this.port = (server.address() as AddressInfo).port;
   }
 
   async stop(): Promise<void> {
-    // Drop in-flight HTTP calls with a retryable response, but keep the token
-    // registrations so a restarted host can resume the goal.
-    for (const goal of this.goals.values()) {
-      for (const [callId, pending] of goal.pending) {
-        goal.pending.delete(callId);
-        goal.queue = goal.queue.filter((call) => call.callId !== callId);
-        pending.resolve({ status: 503, body: JSON.stringify({ error: "the host model proxy is restarting" }) });
-      }
-      for (const wake of goal.wake) wake();
-    }
+    for (const token of [...this.goals.keys()]) this.revoke(token);
     const server = this.server;
     this.server = null;
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -103,10 +59,6 @@ export class ModelProxy {
 
   register(goalToken: string): void {
     if (!this.goals.has(goalToken)) this.goals.set(goalToken, { queue: [], pending: new Map(), wake: new Set() });
-    if (!this.persisted.has(goalToken)) {
-      this.persisted.add(goalToken);
-      this.savePersisted();
-    }
   }
 
   get size(): number {
@@ -115,24 +67,13 @@ export class ModelProxy {
 
   revoke(goalToken: string): boolean {
     const goal = this.goals.get(goalToken);
-    const revoked = Boolean(goal);
-    if (goal) {
-      this.goals.delete(goalToken);
-      for (const { resolve } of goal.pending.values()) {
-        resolve({ status: 401, body: JSON.stringify({ error: "the goal ended: its model token is revoked" }) });
-      }
-      for (const wake of goal.wake) wake();
+    if (!goal) return false;
+    this.goals.delete(goalToken);
+    for (const { resolve } of goal.pending.values()) {
+      resolve({ status: 401, body: JSON.stringify({ error: "the goal ended: its model token is revoked" }) });
     }
-    if (this.persisted.delete(goalToken)) this.savePersisted();
-    return revoked;
-  }
-
-  reconcile(activeTokens: Iterable<string>): void {
-    const active = new Set(activeTokens);
-    for (const token of [...this.goals.keys()]) {
-      if (!active.has(token)) this.revoke(token);
-    }
-    for (const token of active) this.register(token);
+    for (const wake of goal.wake) wake();
+    return true;
   }
 
   async pump(goalToken: string, waitMs: number): Promise<{ known: boolean; calls: ModelCall[] }> {
