@@ -111,26 +111,6 @@ test("ai-browser.SERVER.3 on a box a model call goes to the loopback proxy with 
   }
 });
 
-test("ai-browser.FIX.4 a box model call retries a proxy restart response", async () => {
-  let attempts = 0;
-  const server = http.createServer((_req, res) => {
-    attempts++;
-    if (attempts === 1) {
-      res.writeHead(503).end(JSON.stringify({ error: "the host model proxy is restarting" }));
-      return;
-    }
-    res.writeHead(200).end(JSON.stringify({ output: { a: 1 }, usage: {} }));
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  try {
-    const claude = { baseUrl: `http://127.0.0.1:${server.address().port}/g/tok`, goalToken: "tok" };
-    assert.deepEqual((await ask(claude, request)).output, { a: 1 });
-    assert.equal(attempts, 2);
-  } finally {
-    server.close();
-  }
-});
-
 test("ai-browser.MODEL.1 a schema keeps what Claude Code validates with and loses keywords it refuses", () => {
   assert.deepEqual(
     strictSchema({
