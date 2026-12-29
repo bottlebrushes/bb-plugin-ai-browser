@@ -2,6 +2,9 @@
 // a socket's close handler is an uncaught exception that kills the daemon.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { WebSocketServer } from "ws";
@@ -112,4 +115,16 @@ test("ai-browser.GOAL.3 losing the goal's own tab aborts it with a cause, also d
     });
     await tab.close();
   }
+});
+
+test("ai-browser.GOAL.10 a goal ending keeps its tab, and a tab close is logged with its cause", async () => {
+  const tab = await openTab("logged-close");
+  await scopedGoal(tab, false, new AbortController(), async () => endRunner(startGoal(tab)));
+  assert.equal(tab.closed, false, "the goal's end leaves the tab open");
+  await tab.close("idle for 10 minutes");
+  const log = fs.readFileSync(path.join(os.homedir(), ".patchright-browser", "daemon.log"), "utf8").trim().split("\n");
+  const entry = log.map((line) => { try { return JSON.parse(line); } catch { return null; } })
+    .reverse().find((e) => e?.event === "tab.close" && e.tabId === "logged-close");
+  assert.equal(entry?.reason, "idle for 10 minutes");
+  assert.equal(entry?.threadId, "thr_test");
 });

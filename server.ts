@@ -1377,10 +1377,19 @@ export default async function plugin(bb: BbPluginApi) {
       let specFile: string | undefined;
       const overrides: Partial<GoalSpec> = {};
       const args: string[] = [];
-      for (const arg of rawArgs) {
+      // Flags that take a value accept `--flag=value` and `--flag value`: a
+      // `--tab-id <id>` used to leave the id as a stray argument, so `read`
+      // looked for the thread's tab on the wrong machine and said none was open.
+      const VALUE_FLAGS: Record<string, true> = {
+        "--tab-id": true, "--goal": true, "--tail": true, "--since": true, "--spec": true, "--spec-file": true,
+        "--max-steps": true, "--max-submits": true, "--max-seconds": true, "--max-chars": true, "--captcha": true, "--where": true,
+      };
+      for (let i = 0; i < rawArgs.length; i++) {
+        const arg = rawArgs[i];
         const eq = arg.indexOf("=");
         const flag = eq === -1 ? arg : arg.slice(0, eq);
-        const value = eq === -1 ? "" : arg.slice(eq + 1);
+        const spaced = eq === -1 && VALUE_FLAGS[flag] === true && i + 1 < rawArgs.length && !rawArgs[i + 1].startsWith("--");
+        const value = eq !== -1 ? arg.slice(eq + 1) : spaced ? rawArgs[++i] : "";
         if (flag === "--tab-id") {
           tabIdArg = value;
         } else if (flag === "--goal") {
@@ -1469,8 +1478,11 @@ maxSubmits, maxSeconds (10-270), maxChars
         const res = await sendToDaemon("/logs", { goalId: goalIdArg, threadId, tail: tailLines });
         return { exitCode: 0, stdout: `${res.logs?.daemon || res.daemon || ""}\n${res.logs?.goal || res.goal || ""}` };
       }
+      // ai-browser.SERVER.4: `--where=server` reaches the thread's bb server
+      // tabs from a box thread for read, events, status and tabs, as for goal.
+      const whereQuery = overrides.where ? `&where=${overrides.where}` : "";
       if (cmd === "read") {
-        const res = await sendToDaemon("/read", { tabId: tabIdArg, threadId, maxChars: overrides.maxChars });
+        const res = await sendToDaemon("/read", { tabId: tabIdArg, threadId, maxChars: overrides.maxChars, __where: overrides.where });
         return { exitCode: 0, stdout: JSON.stringify({ tabId: res.tabId, ...(res.result as Record<string, unknown>) }, null, 2) };
       }
       if (cmd === "events") {
@@ -1478,6 +1490,7 @@ maxSubmits, maxSeconds (10-270), maxChars
         if (tabIdArg) qs.set("tabId", tabIdArg);
         if (threadId) qs.set("threadId", threadId);
         if (sinceMs != null && Number.isFinite(sinceMs)) qs.set("since", String(Math.max(0, sinceMs)));
+        if (overrides.where) qs.set("where", overrides.where);
         const query = qs.toString() ? `?${qs.toString()}` : "";
         const res = await sendToDaemon(`/events${query}`);
         return { exitCode: 0, stdout: JSON.stringify({ tabId: res.tabId, events: res.events || [] }, null, 2) };
@@ -1485,7 +1498,7 @@ maxSubmits, maxSeconds (10-270), maxChars
 
 
       if (cmd === "tabs") {
-        const qs = threadId ? `?threadId=${encodeURIComponent(threadId)}` : "";
+        const qs = threadId ? `?threadId=${encodeURIComponent(threadId)}${whereQuery}` : whereQuery.replace("&", "?");
         const res = await sendToDaemon(`/tabs${qs}`);
         return { exitCode: 0, stdout: JSON.stringify(res.tabs || [], null, 2) };
       }
@@ -1526,6 +1539,7 @@ maxSubmits, maxSeconds (10-270), maxChars
         const qs = new URLSearchParams();
         if (tabIdArg) qs.set("tabId", tabIdArg);
         if (threadId) qs.set("threadId", threadId);
+        if (overrides.where) qs.set("where", overrides.where);
         const q = qs.toString() ? `?${qs.toString()}` : "";
         const res = await sendToDaemon(`/status${q}`);
         return { exitCode: 0, stdout: JSON.stringify(res, null, 2) };

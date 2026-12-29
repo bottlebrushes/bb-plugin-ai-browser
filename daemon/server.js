@@ -1143,7 +1143,7 @@ class BrowserSession {
       this.driver.resetTarget();
       await this.connect();
     } catch (err) {
-      await this.close();
+      await this.close(`renderer recovery failed: ${err?.message || err}`);
       throw err;
     }
   }
@@ -1394,6 +1394,9 @@ class BrowserSession {
 
   async close(reason = "tab closed") {
     if (this.disposed) return;
+    // ai-browser.GOAL.10: every tab close is in daemon.log with its cause (idle, evicted, a
+    // caller's close, thread cleanup), so "the tab was gone" can be traced.
+    daemonLog({ at: new Date().toISOString(), event: "tab.close", tabId: this.tabId, threadId: this.threadId, reason });
     this.handleProcessExit(reason);
     await closeTarget(this.browser, this.targetId);
     await this.browser.stopIfEmpty();
@@ -1465,7 +1468,7 @@ async function openSession(request, tabId, threadId = null, initialUrl = "https:
     const target = await findPageTarget(existing.browser, existing.targetId);
     if ((target || target === undefined) && !existing.disposed && !request.cancelled) return existing;
   }
-  if (existing) await existing.close();
+  if (existing) await existing.close("its page target was gone; reopened");
 
   // A recreated tab keeps its network path; a new one resolves "egress",
   // "direct", or the egress default.
@@ -1934,14 +1937,14 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/goal" && session && !session.closed && !session.goalRunning) {
       const target = await findPageTarget(session.browser, session.targetId);
       if (target === null || session.disposed) {
-        await session.close();
+        await session.close("its page target was gone when a goal started");
         throw Object.assign(new Error("AI Browser target closed"), { statusCode: 404 });
       }
     }
     if (url.pathname === "/close") {
       const pending = pendingOpens.get(reqTabId);
       if (pending && ownsSession(pending, reqThreadId)) pending.cancelled = true;
-      await session?.close();
+      await session?.close("closed by a caller (ai_browser_close or bb ai-browser close)");
       res.end(JSON.stringify({ ok: true, tabId: reqTabId, closed: true }));
       return;
     }

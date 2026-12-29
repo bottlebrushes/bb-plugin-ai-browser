@@ -59,7 +59,7 @@ export function reserve(browser, config, opener) {
   const victim = full && oldestIdle(tabs, opener);
   if (full && !victim) return null;
   browser.opening++;
-  return victim ? victim.close() : Promise.resolve();
+  return victim ? victim.close('evicted: tab limit reached') : Promise.resolve();
 }
 
 export async function sweep(browser, config, stats, now = Date.now()) {
@@ -72,7 +72,7 @@ export async function sweep(browser, config, stats, now = Date.now()) {
     const victim = oldestIdle(browser.tabs());
     console.error(`[watchdog] port=${browser.cdpPort} renderers=${stats.renderers}; ${victim ? 'evicting oldest idle tab' : 'stopping Chrome'}`);
     if (!victim) return browser.stop();
-    await victim.close();
+    await victim.close('evicted: renderer limit reached');
     // Chrome can exceed --renderer-process-limit for site isolation. Give
     // the evicted renderer time to exit, then enforce the limit even if busy.
     await new Promise(resolve => setTimeout(resolve, 500));
@@ -84,6 +84,7 @@ export async function sweep(browser, config, stats, now = Date.now()) {
     await browser.stop();
     return;
   }
-  await Promise.all(remaining.filter(tab => !busy(tab) && now - tab.lastActive >= config.tabIdle).map(tab => tab.close()));
+  await Promise.all(remaining.filter(tab => !busy(tab) && now - tab.lastActive >= config.tabIdle)
+    .map(tab => tab.close(`idle for ${Math.round(config.tabIdle / 60000)} minutes`)));
   await browser.cleanTargets();
 }

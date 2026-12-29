@@ -272,6 +272,157 @@ async def _input_text_into_code_editor(self, element_node, text, clear=True, is_
 DefaultActionWatchdog._input_text_element_node_impl = _input_text_into_code_editor
 
 
+# ai-browser.INPUT.1: formatted fields (a card number in groups of four, an
+# MM/YY expiry, a phone number) rewrite their value from the site's own script
+# as keys arrive. A controlled field whose formatted value lands a render after
+# the keystroke throws away keys typed in between: browser-use types a key every
+# few milliseconds, so Bright Data's card number kept 15 of 16 digits once it was
+# retyped, and its expiry, which adds the "/" itself, turned "12/34" into
+# "12//34". After the normal input, read the field's value back (never reported
+# for a secret); when it doesn't hold the text, clear it with real keys, wait for
+# it to settle and type again one key at a time, slowly, with the text's
+# separators left out when the field doubled them, then once more slower still.
+VERIFIED_INPUT_TYPES = {"", "text", "tel", "number", "password", "email", "search", "url"}
+VERIFIED_INPUT_MAX = 64
+VERIFIED_INPUT_DELAYS = (0.06, 0.2)
+READ_INPUT_JS = "function() { return typeof this.value === 'string' ? this.value : null; }"
+DOUBLED_SEPARATOR = re.compile(r"[^\w\s]{2,}|\s{2,}")
+
+
+def _alnum(text):
+    return "".join(ch for ch in text if ch.isalnum()).casefold()
+
+
+def typed_matches(value, text):
+    """The field holds the text, allowing for separators its formatter adds."""
+    if not isinstance(value, str):
+        return False
+    if value == text:
+        return True
+    return bool(_alnum(text)) and _alnum(value) == _alnum(text) and \
+        len(DOUBLED_SEPARATOR.findall(value)) <= len(DOUBLED_SEPARATOR.findall(text))
+
+
+def verified_input_eligible(element_node, text, clear):
+    if not clear or not text or "\n" in text or len(text) > VERIFIED_INPUT_MAX:
+        return False
+    if (element_node.tag_name or "").lower() != "input":
+        return False
+    attrs = element_node.attributes or {}
+    if (attrs.get("type") or "").lower() not in VERIFIED_INPUT_TYPES:
+        return False
+    # A field too short for the text can never hold it: retrying only wastes time.
+    maxlength = attrs.get("maxlength")
+    return not (maxlength and maxlength.isdigit() and len(_alnum(text)) > int(maxlength))
+
+
+def retype_attempts(text, value):
+    """(text to type, delay between keys) for each retry, best guess first."""
+    stripped = _alnum(text)
+    variants = [text] if stripped == text or not stripped else [text, stripped]
+    if len(variants) > 1 and isinstance(value, str) and DOUBLED_SEPARATOR.search(value) and not DOUBLED_SEPARATOR.search(text):
+        variants.reverse()
+    return [(variants[0], VERIFIED_INPUT_DELAYS[0]), (variants[-1], VERIFIED_INPUT_DELAYS[1])]
+
+
+async def _read_settled_value(send, sid, object_id, timeout=1.0):
+    """The field's value once it stopped changing (formatters land a render late)."""
+    deadline = time.monotonic() + timeout
+    last = object()
+    while True:
+        res = await send.Runtime.callFunctionOn(params={
+            "objectId": object_id, "functionDeclaration": READ_INPUT_JS, "returnByValue": True,
+        }, session_id=sid)
+        value = res.get("result", {}).get("value")
+        if value == last or time.monotonic() >= deadline:
+            return value
+        last = value
+        await asyncio.sleep(0.08)
+
+
+async def _retype_slowly(self, element_node, cdp_session, object_id, text, delay):
+    send, sid = cdp_session.cdp_client.send, cdp_session.session_id
+    await self._focus_element_simple(backend_node_id=element_node.backend_node_id, object_id=object_id,
+                                     cdp_session=cdp_session, input_coordinates=None)
+    mac = (await send.Runtime.evaluate(params={"expression": "/Mac|iPhone|iPad/.test(navigator.platform)",
+                                               "returnByValue": True}, session_id=sid)).get("result", {}).get("value")
+    mod_key, mod_code, mod_vk, mod = ("Meta", "MetaLeft", 91, 4) if mac else ("Control", "ControlLeft", 17, 2)
+
+    async def key(kind, key, code, vk, modifiers=0, text=None):
+        params = {"type": kind, "key": key, "code": code, "windowsVirtualKeyCode": vk, "modifiers": modifiers}
+        if text is not None:
+            params["text"] = text
+        await send.Input.dispatchKeyEvent(params=params, session_id=sid)
+
+    # Real select-all + Backspace: the site's own input handler sees the
+    # deletion, so a controlled field's state empties too.
+    await key("rawKeyDown", mod_key, mod_code, mod_vk, mod)
+    await key("rawKeyDown", "a", "KeyA", 65, mod)
+    await key("keyUp", "a", "KeyA", 65, mod)
+    await key("keyUp", mod_key, mod_code, mod_vk)
+    await key("rawKeyDown", "Backspace", "Backspace", 8)
+    await key("keyUp", "Backspace", "Backspace", 8)
+    if await _read_settled_value(send, sid, object_id):
+        await self._clear_text_field(object_id=object_id, cdp_session=cdp_session)
+        await _read_settled_value(send, sid, object_id)
+    for char in text:
+        modifiers, vk, base_key = self._get_char_modifiers_and_vk(char)
+        code = self._get_key_code_for_char(base_key)
+        await key("keyDown", base_key, code, vk, modifiers, text=char)
+        await key("keyUp", base_key, code, vk, modifiers)
+        await asyncio.sleep(delay)
+    return await _read_settled_value(send, sid, object_id)
+
+
+async def _input_text_verified(self, element_node, text, clear=True, is_sensitive=False):
+    result = await _input_text_into_code_editor(self, element_node, text, clear=clear, is_sensitive=is_sensitive)
+    object.__setattr__(self.browser_session, "_bb_input_note", None)
+    if not verified_input_eligible(element_node, text, clear):
+        return result
+    cdp_session = await self.browser_session.cdp_client_for_node(element_node)
+    send, sid = cdp_session.cdp_client.send, cdp_session.session_id
+    try:
+        node = await send.DOM.resolveNode(params={"backendNodeId": element_node.backend_node_id}, session_id=sid)
+        object_id = node["object"]["objectId"]
+        value = await _read_settled_value(send, sid, object_id)
+        if typed_matches(value, text):
+            return result
+        log = logging.getLogger("bb.goal")
+        first = value
+        for attempt, (typed, delay) in enumerate(retype_attempts(text, value), start=1):
+            value = await _retype_slowly(self, element_node, cdp_session, object_id, typed, delay)
+            ok = typed_matches(value, text)
+            # Lengths and outcome only: the value may be a secret.
+            log.warning("[bb] formatted input retry %d: typed %d chars (separators %s) at %.2fs/key, field %s chars, matches=%s",
+                        attempt, len(typed), "kept" if typed == text else "left out", delay,
+                        len(value) if isinstance(value, str) else "?", ok)
+            if ok:
+                break
+    except Exception as exc:
+        logging.getLogger("bb.goal").warning("[bb] formatted input check failed: %s: %s", type(exc).__name__, exc)
+        return result
+    if isinstance(result, dict) and "actual_value" in result:
+        result["actual_value"] = value
+    elif not is_sensitive and isinstance(value, str):
+        result = {**(result or {}), "actual_value": value}
+    if is_sensitive:
+        # ai-browser.INPUT.2: the model hears what happened, never the value.
+        shown = len(_alnum(value)) if isinstance(value, str) else 0
+        wanted = len(_alnum(text))
+        if typed_matches(value, text):
+            note = ("The field did not take the value at first (it reformats keys as they arrive); it was cleared and "
+                    "typed again slowly and now holds it. Do not type it again.")
+        else:
+            note = (f"The field still does not hold the value after it was cleared and typed again slowly: it shows "
+                    f"{shown} of {wanted} letters and digits"
+                    f"{' (it had ' + str(len(_alnum(first))) + ' after the first try)' if isinstance(first, str) else ''}. "
+                    "Typing it again the same way will not help; report it.")
+        object.__setattr__(self.browser_session, "_bb_input_note", note)
+    return result
+
+DefaultActionWatchdog._input_text_element_node_impl = _input_text_verified
+
+
 # A second CDP session created by browser-use's actor API used to enable
 # Runtime, which exposes the debugger attachment to Turnstile. Goal actions
 # already use the daemon's isolated-world driver, so actor sessions only need
@@ -1141,7 +1292,13 @@ class GoalTools(Tools):
             await asyncio.to_thread(self.runner.post_daemon, "/authenticators", {}, 15)
         except Exception as exc:
             logging.getLogger("bb.goal").warning("[bb] authenticators not checked: %s", exc)
-        return await super().act(action, browser_session, **kwargs)
+        object.__setattr__(browser_session, "_bb_input_note", None)
+        result = await super().act(action, browser_session, **kwargs)
+        note = getattr(browser_session, "_bb_input_note", None)
+        if note and isinstance(result, ActionResult):
+            result.extracted_content = f"{result.extracted_content or ''}\n{note}".strip()
+            result.long_term_memory = f"{result.long_term_memory or ''}\n{note}".strip()
+        return result
 
 
 def in_form(node):
@@ -1263,6 +1420,7 @@ class Runner:
         if captcha:
             self.steps.append({"step": step, "action": f"captcha:{captcha['kind']}", "detail": captcha.get("detail", ""),
                                "solved": captcha["solved"], "method": captcha.get("method")})
+            self.emit_progress([self.steps[-1]])
             if not captcha["solved"]:
                 detail = f": {captcha['detail']}" if captcha.get("detail") else ""
                 self.blocked = f"{captcha['kind']} captcha not solved{detail}"
@@ -1373,6 +1531,11 @@ class Runner:
             "line number) with the full text and clear=true; it focuses the editor, selects all, deletes, and inserts "
             "the text verbatim, then reports the editor's value. Do not click and send Control+a/Delete or type it in "
             "pieces instead, even if the task describes those steps.\n"
+            "A formatted field (card number, expiry, security code, phone) takes its whole value in one input action "
+            "with clear=true, including a card field inside a payment provider's frame: the input checks the field "
+            "afterwards and, when the page dropped keys or doubled a separator, clears it and types it again slowly "
+            "by itself. Type an expiry secret such as card_expiry as it is; never type a card number in pieces or "
+            "clear it with Backspace.\n"
             "Never invent personal, contact, or payment details."
         )
 
@@ -1471,12 +1634,41 @@ class Runner:
         watchdog = asyncio.create_task(self.watch_budget(agent, started))
         try:
             try:
-                history = await agent.run(max_steps=spec["maxSteps"], on_step_start=self.before_step)
+                history = await agent.run(max_steps=spec["maxSteps"], on_step_start=self.before_step,
+                                          on_step_end=self.after_step)
             finally:
                 watchdog.cancel()
             return self.result(agent, history)
         finally:
             await session.stop()
+
+    @staticmethod
+    def history_steps(i, item):
+        steps = []
+        actions = item.model_output.action if item.model_output else []
+        for action, result in zip(actions, item.result):
+            for name, params in action.model_dump(exclude_unset=True).items():
+                if params is None:
+                    continue
+                step = {"step": i, "action": name, "detail": json.dumps(params)[:200]}
+                if result.error:
+                    step["action_error"] = result.error[:300]
+                steps.append(step)
+        return steps
+
+    async def after_step(self, agent):
+        # ai-browser.GOAL.9: one {"progress": step} line per action as each step
+        # ends, so a runner the daemon kills at the budget still reports them.
+        history = agent.history.history
+        if not history:
+            return
+        self.emit_progress(self.history_steps(len(history), history[-1]))
+
+    @staticmethod
+    def emit_progress(steps):
+        for step in steps:
+            RESULT_OUT.write(json.dumps({"progress": step}) + "\n")
+        RESULT_OUT.flush()
 
     def result(self, agent, history):
         status, error = None, None
@@ -1498,15 +1690,7 @@ class Runner:
         else:
             status = "max_steps"
         for i, item in enumerate(history.history, start=1):
-            actions = item.model_output.action if item.model_output else []
-            for action, result in zip(actions, item.result):
-                for name, params in action.model_dump(exclude_unset=True).items():
-                    if params is None:
-                        continue
-                    step = {"step": i, "action": name, "detail": json.dumps(params)[:200]}
-                    if result.error:
-                        step["action_error"] = result.error[:300]
-                    self.steps.append(step)
+            self.steps.extend(self.history_steps(i, item))
         self.steps.sort(key=lambda s: s["step"])
         usage = history.usage
         out = {
