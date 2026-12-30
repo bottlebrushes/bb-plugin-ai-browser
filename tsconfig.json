@@ -24,7 +24,7 @@
   "include": [
     "server.ts",
     "host.ts",
-    "hostproxy.ts",
+    "daemon-environment.ts",
     "daemon-health.ts",
     "routing.ts",
     "contract.ts",

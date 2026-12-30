@@ -7,8 +7,8 @@ import { Agent } from "undici";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import nodeCrypto from "node:crypto";
-import { hostContract, type ModelCall } from "./contract.ts";
-import { runClaude, type ModelRequest } from "./daemon/claude.js";
+import { hostContract } from "./contract.ts";
+import { runClaude } from "./daemon/claude.js";
 import { BoxGoals, Retry, type BoxGoal } from "./box-goals.ts";
 import { isTerminalGoalResultError, probeDaemon, waitForDaemonReady } from "./daemon-health.ts";
 import { ownerGoneReason, resolveTarget, serverOnlyRefusal, SERVER_TAB_SUFFIX, type BrowserTarget, type OwnerLookup, type RoutingSdk } from "./routing.ts";
@@ -73,7 +73,6 @@ interface DaemonResponse {
   height?: number;
   deviceScaleFactor?: number;
   sessionCount?: number;
-  holdsModelCalls?: boolean;
   passkey?: { state: string; rpId: string; userName: string; expiresAt?: string; note?: string };
   totp?: { state: string; expiresAt?: string; period?: number; digits?: number };
   secrets?: { state: string; names?: string[]; expiresAt?: string; secrets?: Array<{ name: string; expiresAt: string }>; at?: string } | null;
@@ -702,50 +701,6 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  // TRA-5192: model calls of a goal on a box whose browser process is from
-  // before held calls (it stays while a tab is open); removed with hostproxy.ts
-  // once none can run. The box gets a token for this goal alone; this loop
-  // collects the calls its host holds, runs each with Claude Code here on the bb
-  // server, and answers it. It ends with the goal, and the token with it.
-  async function serveBoxGoal(hostId: string, goalToken: string, goalId: string, threadId: string | undefined, maxSeconds: number) {
-    const deadline = Date.now() + (maxSeconds + 900) * 1000;
-    const answer = async (call: ModelCall) => {
-      let status = 200;
-      let body: string;
-      try {
-        const route = await claudeSubscription();
-        if (!route) throw new Error(NO_ACCOUNT);
-        body = JSON.stringify(await runClaude(route, JSON.parse(call.body) as ModelRequest));
-      } catch (error) {
-        status = 502;
-        body = JSON.stringify({ error: (error as Error)?.message ?? String(error) });
-      }
-      await hostClient.call("answer", { goalToken, callId: call.callId, status, body }, { hostId }).catch(() => undefined);
-    };
-    let failures = 0;
-    try {
-      while (Date.now() < deadline) {
-        let pumped: { known: boolean; calls: ModelCall[] };
-        try {
-          pumped = await hostClient.call("pump", { goalToken, waitMs: 20_000 }, { hostId });
-          failures = 0;
-        } catch {
-          if (++failures > 10) return;
-          await sleep(Math.min(30_000, 1000 * 2 ** failures));
-          continue;
-        }
-        if (!pumped.known) return;
-        for (const call of pumped.calls) void answer(call);
-        if (!pumped.calls.length) {
-          const state = await sendToDaemon(`/goalResult?goalId=${encodeURIComponent(goalId)}${threadId ? `&threadId=${encodeURIComponent(threadId)}` : ""}`).catch(() => null);
-          if (state?.done) return;
-        }
-      }
-    } finally {
-      await hostClient.call("revoke", { goalToken }, { hostId }).catch(() => undefined);
-    }
-  }
-
   await selectDaemon();
 
   async function closeOwner(threadId: string, reason: string) {
@@ -827,7 +782,7 @@ export default async function plugin(bb: BbPluginApi) {
     const daemonSpec = { ...spec };
     delete daemonSpec.where;
     // The panel owns the root. Navigate only once the goal owns its popups.
-    const opened = await sendToDaemon("/createTab", {
+    await sendToDaemon("/createTab", {
       tabId, threadId, url: "about:blank", proxy: spec.proxy, __where: where,
     });
     if (threadId && tabId) {
@@ -836,18 +791,16 @@ export default async function plugin(bb: BbPluginApi) {
     let started = false;
     try {
       // ai-browser.SERVER.3: a box never gets the Account Pooler's credential.
-      // Its browser process holds the goal's model calls, and boxGoals answers
-      // them; one from before held calls gets a token for this goal alone.
-      const boxGoal: BoxGoal | undefined = selected.kind === "box" && opened.holdsModelCalls ? {
+      // Its browser process holds the goal's model calls, and boxGoals answers them.
+      const boxGoal: BoxGoal | undefined = selected.kind === "box" ? {
         goalId: `${Date.now()}-${nodeCrypto.randomBytes(6).toString("hex")}`,
         hostId: selected.hostId,
         threadId,
         deadline: Date.now() + ((spec.maxSeconds ?? 270) + 900) * 1000,
       } : undefined;
-      const goalToken = selected.kind === "box" && !boxGoal ? nodeCrypto.randomBytes(32).toString("hex") : undefined;
-      const subscription = goalToken ? undefined : await claudeSubscription();
+      const subscription = await claudeSubscription();
       if (boxGoal && !subscription) throw new Error(NO_ACCOUNT);
-      const claude = boxGoal ? { hold: true } : goalToken ? { goalToken } : subscription;
+      const claude = boxGoal ? { hold: true } : subscription;
       if (boxGoal) await boxGoals.record(boxGoal);
       const launched = await sendToDaemon("/goal", {
         spec: daemonSpec, tabId, threadId, goalId: boxGoal?.goalId, claude, proxy: spec.proxy, __where: where,
@@ -857,10 +810,6 @@ export default async function plugin(bb: BbPluginApi) {
       });
       if (!launched.goalId) throw new Error("AI Browser daemon did not return a goalId");
       started = true;
-      if (goalToken && selected.kind === "box") {
-        void serveBoxGoal(selected.hostId, goalToken, launched.goalId, threadId, spec.maxSeconds ?? 270)
-          .catch((error) => bb.log.warn(`AI Browser: model calls of box goal ${launched.goalId} stopped: ${(error as Error)?.message ?? error}`));
-      }
       // ai-browser.GOAL.1/GOAL.2: caller cancellation only ends this wait;
       // the detached daemon goal keeps running and can be fetched by id.
       let transientPollErrors = 0;

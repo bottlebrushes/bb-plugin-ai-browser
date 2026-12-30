@@ -183,11 +183,6 @@ restarts or the plugin updates, so everything a goal waits for is held there:
 The time one answer may take (90 seconds for a step) counts from the moment
 Claude Code starts on the bb server, not while the call waits.
 
-A browser process from before this stays on a box while a tab is open there.
-`/createTab` tells the server which kind it is. The older one asks for its
-model calls through `hostproxy.ts` in the plugin's host worker, with a token
-per goal, and its goals end when bb restarts.
-
 ## Proxies and egress
 
 - The `ai_browser_goal` spec also accepts an optional `proxy` server URL. When supplied for a new tab, the daemon starts or reuses one isolated Chrome process for that proxy, with a persistent profile under `~/.patchright-browser/proxy-*`, a process-level proxy, WebRTC egress isolation, and a timezone aligned with the proxy's public IP. Tabs without `proxy` retain the default Chrome process. For example, use `{ "newTab": true, "proxy": "socks5://127.0.0.1:1110" }` to open a fresh tab through a local SOCKS5 proxy.

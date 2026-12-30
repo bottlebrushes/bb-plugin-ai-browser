@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { hostContract } from "./contract.ts";
-import { daemonEnvironment, ModelProxy } from "./hostproxy.ts";
+import { daemonEnvironment } from "./daemon-environment.ts";
 
 // ai-browser.BOX.1: the AI Browser on a box. The bb server calls this entry
 // through bb's host RPC; it runs the same daemon as the bb server, in the same
@@ -18,8 +18,6 @@ const DAEMON_URL = `http://127.0.0.1:${PORT}`;
 
 type Lease = { dispose(): Promise<void> };
 const tabLeases = new Map<string, { lease: Lease; threadId: string | null }>();
-const goalLeases = new Map<string, Lease>();
-const proxy = new ModelProxy();
 let starting: Promise<void> | null = null;
 
 function token(): string {
@@ -93,18 +91,7 @@ export default experimental_defineHostEntry({
         if (!installed || !current?.active) return { ok: false, installRequired: true };
       }
       await ensureDaemon();
-      let body = input.body ?? null;
-      if (input.endpoint === "/goal" && body) {
-        // ai-browser.SERVER.3: the server sent only a goal token; the daemon
-        // gets this host's loopback proxy for it, never a pooler credential.
-        const claude = body.claude as { goalToken?: unknown } | undefined;
-        if (claude && typeof claude.goalToken === "string") {
-          await proxy.start();
-          proxy.register(claude.goalToken);
-          if (!goalLeases.has(claude.goalToken)) goalLeases.set(claude.goalToken, context.experimental_retainWorker());
-          body = { ...body, claude: { baseUrl: proxy.baseUrl(claude.goalToken), goalToken: claude.goalToken } };
-        }
-      }
+      const body = input.body ?? null;
       const res = await daemon(input.endpoint, body, context.signal);
       const result = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` })) as Record<string, unknown>;
       if (!res.ok && result.ok !== false) result.ok = false;
@@ -144,24 +131,5 @@ export default experimental_defineHostEntry({
       fs.writeFileSync(VERSION_FILE, input.version);
       return { installed: true, deferred: false };
     },
-
-    async pump(input, context) {
-      const waitMs = context.signal.aborted ? 0 : input.waitMs;
-      return proxy.pump(input.goalToken, waitMs);
-    },
-
-    async answer(input) {
-      return { delivered: proxy.answer(input.goalToken, input.callId, input) };
-    },
-
-    async revoke(input) {
-      const revoked = proxy.revoke(input.goalToken);
-      await goalLeases.get(input.goalToken)?.dispose();
-      goalLeases.delete(input.goalToken);
-      return { revoked };
-    },
-  },
-  async dispose() {
-    await proxy.stop();
   },
 });

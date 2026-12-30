@@ -1950,9 +1950,6 @@ const server = http.createServer(async (req, res) => {
         targetId: session.targetId,
         url: session.currentUrl,
         title: session.currentTitle,
-        // Tells the bb server that this process has /modelCalls: one from
-        // before an update stays while a tab is open.
-        holdsModelCalls: true,
       }));
       return;
     }
