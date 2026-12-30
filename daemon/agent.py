@@ -944,6 +944,31 @@ _patch_styled_checkable_visibility()
 # 2. Mark DefaultActionWatchdog's JS this.click() fallback with userGesture=True
 #    so legitimately occluded target="_blank" links are not silently eaten by
 #    Chrome's popup blocker.
+# Keep click travel short while giving hover-driven controls intermediate pointer events; drag and captcha paths remain untouched.
+_CLICK_POINTER_POSITIONS = {}
+
+async def _move_pointer_for_click(cdp_session, x, y):
+    """Move through intermediate points so hover-driven controls stay active."""
+    key = cdp_session.session_id
+    previous = _CLICK_POINTER_POSITIONS.get(key)
+    if previous is None:
+        previous = (x, y)
+    start_x, start_y = previous
+    distance = ((x - start_x) ** 2 + (y - start_y) ** 2) ** 0.5
+    steps = max(1, min(24, int(distance / 20) + 1))
+    send = cdp_session.cdp_client.send
+    for step in range(1, steps + 1):
+        progress = step / steps
+        await send.Input.dispatchMouseEvent(
+            params={
+                "type": "mouseMoved",
+                "x": start_x + (x - start_x) * progress,
+                "y": start_y + (y - start_y) * progress,
+            },
+            session_id=key,
+        )
+    _CLICK_POINTER_POSITIONS[key] = (x, y)
+
 def _patch_inprocess_iframe_clicking():
     orig_check_occlusion = DefaultActionWatchdog._check_element_occlusion
 
@@ -959,10 +984,7 @@ def _patch_inprocess_iframe_clicking():
             # control. Prime CSS :hover with a real pointer move before
             # hit-testing; the actual click remains the identity-preserving
             # CDP mouse sequence in DefaultActionWatchdog.
-            await send.Input.dispatchMouseEvent(
-                params={"type": "mouseMoved", "x": x, "y": y},
-                session_id=session_id,
-            )
+            await _move_pointer_for_click(cdp_session, x, y)
             await asyncio.sleep(0.06)
             metrics = await send.Page.getLayoutMetrics(session_id=session_id)
             viewport = metrics.get("cssLayoutViewport") or metrics.get("layoutViewport") or {}
