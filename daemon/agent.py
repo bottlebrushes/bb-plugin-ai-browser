@@ -1319,9 +1319,47 @@ class GoalTools(Tools):
         # Coordinate clicks bypass element identity, which the submit and irreversible gates need.
         super().set_coordinate_clicking(False)
 
+    @staticmethod
+    def _node_identity(node):
+        if node is None:
+            return None
+        return (
+            getattr(node, "target_id", None),
+            getattr(node, "frame_id", None),
+            getattr(node, "backend_node_id", None),
+            getattr(node, "node_id", None),
+        )
+
+    @classmethod
+    def _target_changed(cls, baseline, current, params):
+        index = params.get("index") if isinstance(params, dict) else None
+        if index is None:
+            return False
+        return cls._node_identity(baseline.get(index)) != cls._node_identity(current.get(index))
+
+    async def _refresh_after_dom_action(self, browser_session):
+        # URL/focus guards miss React renders that reorder indexed controls.
+        await browser_session.get_browser_state_summary(include_screenshot=False, cached=False)
+
     async def act(self, action, browser_session, **kwargs):
+        baseline = getattr(browser_session, "_bb_action_baseline", None)
+        if baseline is None:
+            summary = getattr(browser_session, "_cached_browser_state_summary", None)
+            dom_state = getattr(summary, "dom_state", None)
+            baseline = dict(getattr(dom_state, "selector_map", {}) or {})
+            browser_session._bb_action_baseline = baseline
+        current_summary = getattr(browser_session, "_cached_browser_state_summary", None)
+        current_dom = getattr(current_summary, "dom_state", None)
+        current_map = dict(getattr(current_dom, "selector_map", {}) or {})
         for name, params in action.model_dump(exclude_unset=True).items():
             if params is not None:
+                if name in {"click", "input", "select_option", "select_dropdown"} and self._target_changed(
+                    baseline, current_map, params.model_dump() if hasattr(params, "model_dump") else params
+                ):
+                    return ActionResult(
+                        error=f"Skipped {name} at index {params.index}: page changed after a prior action; "
+                              "the element index/identity changed, so this action was not run."
+                    )
                 refusal = await self.runner.gate(name, params, browser_session)
                 if refusal is not None:
                     return refusal
@@ -1334,6 +1372,11 @@ class GoalTools(Tools):
             logging.getLogger("bb.goal").warning("[bb] authenticators not checked: %s", exc)
         object.__setattr__(browser_session, "_bb_input_note", None)
         result = await super().act(action, browser_session, **kwargs)
+        if set(action.model_dump(exclude_unset=True)) & {"click", "input", "select_option", "select_dropdown"}:
+            try:
+                await self._refresh_after_dom_action(browser_session)
+            except Exception as exc:
+                logging.getLogger("bb.goal").warning("[bb] DOM refresh after action failed: %s", exc)
         note = getattr(browser_session, "_bb_input_note", None)
         if note and isinstance(result, ActionResult):
             result.extracted_content = f"{result.extracted_content or ''}\n{note}".strip()
@@ -1438,6 +1481,7 @@ class Runner:
     async def before_step(self, agent):
         # One line per step in agent-last.log: where the agent is and what it
         # concluded, so a failed goal can be diagnosed without rerunning it.
+        setattr(agent.browser_session, "_bb_action_baseline", None)
         last = agent.history.history[-1] if agent.history.history else None
         out = last.model_output if last else None
         if out is not None:
