@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { ask, checkSealed, claudeEnvironment, runClaude, strictSchema } from "../claude.js";
+import { checkSealed, claudeEnvironment, runClaude, strictSchema } from "../claude.js";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-test-"));
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -89,27 +88,6 @@ test("ai-browser.GOAL.1 cancelling a goal stops its model call at once", async (
   setTimeout(() => cancel.abort(new Error("cancelled by the caller")), 1500);
   await assert.rejects(runClaude(route, request, cancel.signal, slow), /cancelled by the caller/);
   assert.ok(Date.now() - started < 10_000);
-});
-
-test("ai-browser.SERVER.3 on a box a model call goes to the loopback proxy with the goal's token only", async () => {
-  let got;
-  const server = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => { body += c; });
-    req.on("end", () => {
-      got = { url: req.url, auth: req.headers.authorization, body: JSON.parse(body) };
-      res.writeHead(got.body.system === "fail" ? 502 : 200).end(JSON.stringify(got.body.system === "fail" ? { error: "No Claude account available" } : { output: { a: 1 }, usage: {} }));
-    });
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  try {
-    const claude = { baseUrl: `http://127.0.0.1:${server.address().port}/g/tok`, goalToken: "tok" };
-    assert.deepEqual((await ask(claude, request)).output, { a: 1 });
-    assert.deepEqual([got.url, got.auth, got.body], ["/g/tok/ask", "Bearer tok", request]);
-    await assert.rejects(ask(claude, { ...request, system: "fail" }), /No Claude account available/);
-  } finally {
-    server.close();
-  }
 });
 
 test("ai-browser.MODEL.1 a schema keeps what Claude Code validates with and loses keywords it refuses", () => {

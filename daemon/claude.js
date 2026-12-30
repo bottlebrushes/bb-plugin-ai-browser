@@ -198,16 +198,5 @@ export async function runClaude(route, request, signal, bin = findClaude()) {
  * (ai-browser.SERVER.3), which waits in this process until then (held-calls.js).
  */
 export async function ask(claude, request, signal) {
-  if (claude.held) return claude.held.ask(request, signal);
-  if (!claude.goalToken) return runClaude(claude, request, signal);
-  // TRA-5192: a bb server older than held calls; removed once none can run.
-  const res = await fetch(`${claude.baseUrl}/ask`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${claude.goalToken}` },
-    body: JSON.stringify(request),
-    signal,
-  });
-  const reply = await res.json().catch(() => null);
-  if (!res.ok || !reply) throw new Error(String(reply?.error || `the bb server did not answer the model call (HTTP ${res.status})`));
-  return reply;
+  return claude.held ? claude.held.ask(request, signal) : runClaude(claude, request, signal);
 }
