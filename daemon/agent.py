@@ -115,8 +115,9 @@ DefaultActionWatchdog.on_SendKeysEvent = on_NormalizedSendKeysEvent
 # Native CDP key events already update contenteditables, and the synthetic
 # sequence can make Slate render the DOM text while retaining an empty editor
 # value. Preserve that native event stream for contenteditable controls.
-_browser_use_trigger_framework_events = DefaultActionWatchdog._trigger_framework_events
-
+#
+# Never synthesize blur for ordinary inputs: focus-managed popovers (including
+# Radix) treat the bubbled blur as an outside interaction and close themselves.
 async def _trigger_framework_events_without_contenteditable(self, object_id, cdp_session):
     try:
         result = await cdp_session.cdp_client.send.Runtime.callFunctionOn(
@@ -131,7 +132,20 @@ async def _trigger_framework_events_without_contenteditable(self, object_id, cdp
             return
     except Exception:
         pass
-    return await _browser_use_trigger_framework_events(self, object_id, cdp_session)
+    return await cdp_session.cdp_client.send.Runtime.callFunctionOn(
+        params={
+            "objectId": object_id,
+            "functionDeclaration": """function() {
+                this.dispatchEvent(new InputEvent('input', {
+                    bubbles: true, cancelable: true, data: this.value, inputType: 'insertText'
+                }));
+                this.dispatchEvent(new Event('change', {bubbles: true, cancelable: true}));
+                return true;
+            }""",
+            "returnByValue": True,
+        },
+        session_id=cdp_session.session_id,
+    )
 
 DefaultActionWatchdog._trigger_framework_events = _trigger_framework_events_without_contenteditable
 
