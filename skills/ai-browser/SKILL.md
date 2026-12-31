@@ -37,6 +37,8 @@ Call `ai_browser_close` (`bb ai-browser close <tab-id>`) for each tab when done.
 
 Write one concrete goal per call and chain calls. Never put secret values in `goal`; fetch them through the Bitwarden skill and pass them in `secrets`.
 
+The agent also has `hover(index)` to move the real pointer over a row or thumbnail so hover-only controls appear in the next browser state, and `click_holding(index, key)` for a real modifier click (`Shift`, `Control`, `Meta`, or `Alt`). `Shift` selects a range and `Control`/`Meta` adds an item to an existing selection.
+
 To replace the text of a code editor (CodeMirror, Monaco, Ace: a JSON/YAML manifest editor with line numbers), put the text in `inputs` and ask for "one input action into the editor with the full `<name>` text (clear=true)"; don't spell out click, Ctrl+A, Delete or typing. That action selects all, deletes and inserts the text verbatim through the editor itself, and its result shows the editor's value.
 
 ## Result

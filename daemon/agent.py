@@ -25,6 +25,7 @@ from urllib.parse import urlencode
 import urllib.error
 import urllib.request
 from types import SimpleNamespace
+from typing import Literal
 
 # browser-use and its dependencies log to stdout; the result line must be the only stdout output.
 RESULT_OUT = sys.stdout
@@ -983,6 +984,107 @@ async def _move_pointer_for_click(cdp_session, x, y):
         )
     _CLICK_POINTER_POSITIONS[key] = (x, y)
 
+
+async def _element_center_for_pointer(browser_session, element_node):
+    """Resolve the same post-scroll centre used by browser-use's click action."""
+    cdp_session = await browser_session.cdp_client_for_node(element_node)
+    session_id = cdp_session.session_id
+    metrics = await cdp_session.cdp_client.send.Page.getLayoutMetrics(session_id=session_id)
+    viewport = metrics.get("layoutViewport") or metrics.get("cssLayoutViewport") or {}
+    backend_node_id = element_node.backend_node_id
+    await cdp_session.cdp_client.send.DOM.scrollIntoViewIfNeeded(
+        params={"backendNodeId": backend_node_id}, session_id=session_id
+    )
+    await asyncio.sleep(0.05)
+    element_rect = await browser_session.get_element_coordinates(backend_node_id, cdp_session)
+    if not element_rect:
+        raise RuntimeError("Could not get element geometry")
+    center_x = element_rect.x + element_rect.width / 2
+    center_y = element_rect.y + element_rect.height / 2
+    viewport_width = viewport.get("clientWidth")
+    viewport_height = viewport.get("clientHeight")
+    if viewport_width:
+        center_x = max(0, min(viewport_width - 1, center_x))
+    if viewport_height:
+        center_y = max(0, min(viewport_height - 1, center_y))
+    return cdp_session, center_x, center_y
+
+
+_MODIFIER_KEYS = {
+    "Alt": ("AltLeft", 18, 1),
+    "Control": ("ControlLeft", 17, 2),
+    "Meta": ("MetaLeft", 91, 4),
+    "Shift": ("ShiftLeft", 16, 8),
+}
+
+
+def _indexed_action_error(index):
+    return f"Element index {index} not available - page may have changed. Try refreshing browser state."
+
+
+async def _resolve_indexed_action_node(browser_session, index):
+    node = await browser_session.get_element_by_index(index)
+    if node is None:
+        return None, ActionResult(extracted_content=_indexed_action_error(index))
+    return node, None
+
+
+async def _hover_indexed_element(browser_session, index):
+    node, error = await _resolve_indexed_action_node(browser_session, index)
+    if error is not None:
+        return error
+    try:
+        cdp_session, center_x, center_y = await _element_center_for_pointer(browser_session, node)
+        await _move_pointer_for_click(cdp_session, center_x, center_y)
+    except Exception as exc:
+        return ActionResult(error=f"Failed to hover element {index}: {exc}")
+    return ActionResult(extracted_content=f"Hovering over element {index}")
+
+
+async def _click_indexed_element_holding(browser_session, index, key):
+    node, error = await _resolve_indexed_action_node(browser_session, index)
+    if error is not None:
+        return error
+    cdp_session, center_x, center_y = await _element_center_for_pointer(browser_session, node)
+    session_id = cdp_session.session_id
+    send = cdp_session.cdp_client.send
+    code, virtual_key_code, modifiers = _MODIFIER_KEYS[key]
+    key_params = {
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": virtual_key_code,
+    }
+    try:
+        await send.Input.dispatchKeyEvent(
+            params={"type": "keyDown", **key_params, "modifiers": modifiers},
+            session_id=session_id,
+        )
+        await send.Input.dispatchMouseEvent(
+            params={"type": "mouseMoved", "x": center_x, "y": center_y, "modifiers": modifiers},
+            session_id=session_id,
+        )
+        await send.Input.dispatchMouseEvent(
+            params={
+                "type": "mousePressed", "x": center_x, "y": center_y, "button": "left",
+                "clickCount": 1, "modifiers": modifiers,
+            },
+            session_id=session_id,
+        )
+        await send.Input.dispatchMouseEvent(
+            params={
+                "type": "mouseReleased", "x": center_x, "y": center_y, "button": "left",
+                "clickCount": 1, "modifiers": modifiers,
+            },
+            session_id=session_id,
+        )
+    finally:
+        await send.Input.dispatchKeyEvent(
+            params={"type": "keyUp", **key_params, "modifiers": 0},
+            session_id=session_id,
+        )
+    return ActionResult(extracted_content=f"Clicked element {index} holding {key}")
+
+
 def _patch_inprocess_iframe_clicking():
     orig_check_occlusion = DefaultActionWatchdog._check_element_occlusion
 
@@ -1352,7 +1454,7 @@ class GoalTools(Tools):
         current_map = dict(getattr(current_dom, "selector_map", {}) or {})
         for name, params in action.model_dump(exclude_unset=True).items():
             if params is not None:
-                if name in {"click", "input", "select_option", "select_dropdown"} and self._target_changed(
+                if name in {"click", "click_holding", "hover", "input", "select_option", "select_dropdown"} and self._target_changed(
                     baseline, current_map, params.model_dump() if hasattr(params, "model_dump") else params
                 ):
                     index = params["index"]
@@ -1372,7 +1474,9 @@ class GoalTools(Tools):
             logging.getLogger("bb.goal").warning("[bb] authenticators not checked: %s", exc)
         object.__setattr__(browser_session, "_bb_input_note", None)
         result = await super().act(action, browser_session, **kwargs)
-        if set(action.model_dump(exclude_unset=True)) & {"click", "input", "select_option", "select_dropdown"}:
+        if set(action.model_dump(exclude_unset=True)) & {
+            "click", "click_holding", "hover", "input", "select_option", "select_dropdown"
+        }:
             try:
                 await self._refresh_after_dom_action(browser_session)
             except Exception as exc:
@@ -1527,7 +1631,7 @@ class Runner:
                                                node.attributes.get("role"), node.ax_node.role if node.ax_node else None]))
                 self.last_input_search = bool(SEARCH_FIELD.search(ident))
             return None
-        if name == "click":
+        if name in {"click", "click_holding"}:
             node = await session.get_element_by_index(params["index"])
             if node is None:
                 return None
@@ -1626,6 +1730,14 @@ class Runner:
 
     def register_actions(self, tools):
         runner = self
+
+        @tools.action("Move the real pointer over an element by index. Controls that only show while the pointer is over a row or thumbnail appear in the next browser state.")
+        async def hover(index: int, browser_session: BrowserSession):
+            return await _hover_indexed_element(browser_session, index)
+
+        @tools.action("Click an element by index while holding one modifier key. Shift+click selects everything between the item clicked before and this one; Control/Meta+click adds one item to a selection.")
+        async def click_holding(index: int, key: Literal["Shift", "Control", "Meta", "Alt"], browser_session: BrowserSession):
+            return await _click_indexed_element_holding(browser_session, index, key)
 
         @tools.action("Report that a password, card, CVV, or one-time-code field needs a secret value that was not provided.")
         async def need_secret(field: str):
