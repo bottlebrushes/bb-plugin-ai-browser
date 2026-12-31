@@ -59,9 +59,15 @@ class StaleActionIndexTest(unittest.TestCase):
         after = SimpleNamespace(target_id="tab", frame_id="frame", backend_node_id=11, node_id=11)
         self.assertTrue(GoalTools._target_changed({1770: before}, {1770: after}, {"index": 1770}))
 
-    def test_ai_browser_goal_allows_unchanged_target(self):
-        node = SimpleNamespace(target_id="tab", frame_id="frame", backend_node_id=10, node_id=10)
-        self.assertFalse(GoalTools._target_changed({1770: node}, {1770: node}, {"index": 1770}))
+    def test_ai_browser_goal_allows_unchanged_target_after_dom_snapshot(self):
+        before = SimpleNamespace(target_id="tab", frame_id="frame", backend_node_id=10, node_id=10)
+        after = SimpleNamespace(target_id="tab", frame_id="frame", backend_node_id=10, node_id=11)
+        self.assertFalse(GoalTools._target_changed({1770: before}, {1770: after}, {"index": 1770}))
+
+    def test_ai_browser_goal_rejects_changed_backend_target(self):
+        before = SimpleNamespace(target_id="tab", frame_id="frame", backend_node_id=10, node_id=10)
+        after = SimpleNamespace(target_id="tab", frame_id="frame", backend_node_id=11, node_id=11)
+        self.assertTrue(GoalTools._target_changed({1770: before}, {1770: after}, {"index": 1770}))
 
 
 if __name__ == "__main__":

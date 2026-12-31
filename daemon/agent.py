@@ -1327,12 +1327,11 @@ class GoalTools(Tools):
             getattr(node, "target_id", None),
             getattr(node, "frame_id", None),
             getattr(node, "backend_node_id", None),
-            getattr(node, "node_id", None),
         )
 
     @classmethod
     def _target_changed(cls, baseline, current, params):
-        index = params.get("index") if isinstance(params, dict) else None
+        index = params.get("index")
         if index is None:
             return False
         return cls._node_identity(baseline.get(index)) != cls._node_identity(current.get(index))
@@ -1356,8 +1355,9 @@ class GoalTools(Tools):
                 if name in {"click", "input", "select_option", "select_dropdown"} and self._target_changed(
                     baseline, current_map, params.model_dump() if hasattr(params, "model_dump") else params
                 ):
+                    index = params["index"]
                     return ActionResult(
-                        error=f"Skipped {name} at index {params.index}: page changed after a prior action; "
+                        error=f"Skipped {name} at index {index}: page changed after a prior action; "
                               "the element index/identity changed, so this action was not run."
                     )
                 refusal = await self.runner.gate(name, params, browser_session)
